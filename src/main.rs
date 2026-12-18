@@ -33,6 +33,7 @@ use config::manifest::{
 };
 use error::GripError;
 use indicatif::{ProgressBar, ProgressStyle};
+use installer::LockMode;
 use output::OutputCfg;
 use sbom::SbomFormat;
 
@@ -133,9 +134,12 @@ async fn run_command(cli: Cli, cfg: OutputCfg) -> Result<(), GripError> {
                     colored: color_err,
                     interactive: std::io::stderr().is_terminal(),
                     require_pins: false,
+                    dry_run: false,
                 };
                 let start = std::time::Instant::now();
-                let result = installer::run_install(false, false, None, root_for_sync, ui).await?;
+                let result =
+                    installer::run_install(LockMode::Update, false, None, root_for_sync, ui)
+                        .await?;
                 let elapsed = start.elapsed().as_secs_f64();
                 print_install_result(&result, &cfg, color_out, color_err, elapsed);
                 if !result.failed.is_empty() {
@@ -178,7 +182,7 @@ async fn run_command(cli: Cli, cfg: OutputCfg) -> Result<(), GripError> {
             locked,
             frozen,
             check,
-            dry_run: _,
+            dry_run,
             verify,
             tag,
             require_pins,
@@ -194,9 +198,13 @@ async fn run_command(cli: Cli, cfg: OutputCfg) -> Result<(), GripError> {
                 colored: color_err,
                 interactive: std::io::stderr().is_terminal(),
                 require_pins,
+                dry_run,
             };
-            let result =
-                installer::run_install(locked || frozen, verify, tag.as_deref(), root, ui).await?;
+            let mode = LockMode::from_flags(locked, frozen);
+            let result = installer::run_install(mode, verify, tag.as_deref(), root, ui).await?;
+            if dry_run {
+                return Ok(());
+            }
             let elapsed = start.elapsed().as_secs_f64();
             print_install_result(&result, &cfg, color_out, color_err, elapsed);
             if !result.failed.is_empty() {
@@ -223,9 +231,15 @@ async fn run_command(cli: Cli, cfg: OutputCfg) -> Result<(), GripError> {
                     colored: color_err,
                     interactive: false,
                     require_pins: false,
+                    dry_run: false,
                 };
-                let _ =
-                    installer::run_install(locked || frozen, false, None, root.clone(), ui).await;
+                let mode = LockMode::from_flags(locked, frozen);
+                // Other sync problems are left for the command itself to surface.
+                if let Err(e @ GripError::LockOutdated { .. }) =
+                    installer::run_install(mode, false, None, root.clone(), ui).await
+                {
+                    return Err(e);
+                }
             }
             cmd_run(args, &project_root)?;
         }
@@ -1444,7 +1458,7 @@ async fn cmd_outdated(
                     "  {}",
                     output::dim(
                         color,
-                        "hint: run `grip update <name>` to upgrade a single binary"
+                        "hint: run `grip lock --upgrade-package <name>` to upgrade a single binary"
                     )
                 );
             }
@@ -1623,9 +1637,9 @@ fn cmd_lock_verify(
 
 /// `grip lock` (no subcommand) — resolve versions and update `grip.lock` without installing.
 ///
-/// - plain: resolve every entry and write grip.lock
-/// - `--check`: assert lock is up to date (compare manifest ↔ lock; exit 1 if any entry is absent)
-/// - `--dry-run`: show what would change without writing
+/// - plain: resolve entries missing from grip.lock or no longer matching grip.toml, and write grip.lock
+/// - `--check`: exit 1 if any binary is missing or out of date (no network)
+/// - `--dry-run`: resolve like plain but do not write; with `--upgrade*`, list newer versions instead
 /// - `--upgrade` / `--upgrade-package`: re-resolve to latest then re-install
 async fn cmd_lock_resolve(
     check: bool,
@@ -1644,6 +1658,12 @@ async fn cmd_lock_resolve(
         }
     };
 
+    if dry_run && (upgrade || !upgrade_package.is_empty()) {
+        // Previewing an upgrade means listing which entries have newer versions.
+        cmd_outdated(tag, root, cfg).await?;
+        return Ok(());
+    }
+
     if !upgrade_package.is_empty() {
         for name in upgrade_package {
             cmd_update_one(name, &project_root, cfg).await?;
@@ -1653,11 +1673,6 @@ async fn cmd_lock_resolve(
 
     if upgrade {
         cmd_update_all(&project_root, cfg).await?;
-        return Ok(());
-    }
-
-    if check || dry_run {
-        cmd_outdated(tag, root, cfg).await?;
         return Ok(());
     }
 
@@ -1676,12 +1691,18 @@ async fn cmd_lock_resolve(
     }
 
     let platform = crate::platform::Platform::current();
+    let stale = installer::stale_entries(&manifest, &lock, platform.os_str(), tag.as_deref());
+
+    if check && !stale.is_empty() {
+        return Err(GripError::LockOutdated {
+            names: stale.join(", "),
+        });
+    }
+
     let entries: Vec<(String, BinaryEntry)> = manifest
         .binaries
         .iter()
-        .filter(|(_, e)| e.meta().matches_platform(platform.os_str()))
-        .filter(|(_, e)| tag.as_deref().map(|t| e.meta().has_tag(t)).unwrap_or(true))
-        .filter(|(name, _)| lock.get(name).is_none())
+        .filter(|(name, _)| stale.contains(*name))
         .map(|(n, e)| (n.clone(), e.clone()))
         .collect();
 
@@ -1904,7 +1925,10 @@ fn cmd_pin(
         }
         println!(
             "\n  hint: {}",
-            output::dim(color, "run `grip sync` to install, then `grip pin` to pin")
+            output::dim(
+                color,
+                "run `grip sync` to install, then `grip lock pin` to pin"
+            )
         );
     }
 
@@ -2886,10 +2910,17 @@ extra_binaries = ["chromium-browser", "chromedriver"]
             colored: false,
             interactive: false,
             require_pins: false,
+            dry_run: false,
         };
-        let result = installer::run_install(false, false, None, Some(tmp.path().to_path_buf()), ui)
-            .await
-            .unwrap();
+        let result = installer::run_install(
+            LockMode::Update,
+            false,
+            None,
+            Some(tmp.path().to_path_buf()),
+            ui,
+        )
+        .await
+        .unwrap();
         assert!(result.installed.is_empty());
         assert!(result.failed.is_empty());
     }

@@ -10,7 +10,7 @@ grip defends against the following scenarios:
 
 | Threat | Control |
 |--------|---------|
-| Compromised upstream release (tampered binary) | GPG signature verification, SHA-256 checksums |
+| Compromised upstream release (tampered binary) | GPG signature verification, SHA-256 checksums, re-downloads checked against the hash in `grip.lock` |
 | Binary swapped on disk after install | `grip lock verify`, `grip sync --check` SHA256 drift check |
 | Silent auto-upgrade to a compromised release | `--require-pins`, `grip sync --check` unpinned entry warning |
 | Lock file hand-edited to remove hash checks | `grip sync --check` missing-sha256 warning |
@@ -239,7 +239,7 @@ grip sync --check
 - run: grip sync --locked
 ```
 
-Fails the build if `grip.lock` would change — prevents version drift.
+Fails the build if `grip.lock` is out of date with `grip.toml`, and any download whose hash differs from `grip.lock` fails its install — prevents version drift and swapped release assets.
 
 ### Standard (reproducibility + tamper detection)
 

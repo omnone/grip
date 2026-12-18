@@ -22,6 +22,10 @@ binaries-manager/
 │   ├── bin_dir.rs                 # .bin/ directory management
 │   ├── cache.rs                   # Download cache logic
 │   ├── checksum.rs                # SHA-256 verification
+│   ├── suggest.rs                 # grip suggest scanning and Dockerfile import parsing
+│   ├── audit.rs                   # OSV vulnerability lookups (grip audit)
+│   ├── sbom.rs                    # CycloneDX / SPDX export (grip export)
+│   ├── purl.rs                    # Package URLs for SBOM and OSV queries
 │   ├── adapters/
 │   │   ├── mod.rs                 # SourceAdapter trait definition
 │   │   ├── github.rs              # GitHub Releases adapter
@@ -64,7 +68,7 @@ binaries-manager/
 
 | File | Responsibility |
 |------|---------------|
-| `main.rs` | Routes 15 CLI commands; contains the implementation logic for each |
+| `main.rs` | Routes the 12 top-level CLI commands; contains the implementation logic for most of them |
 | `cli.rs` | Clap-derived structs for all flags and subcommands |
 | `installer.rs` | Concurrent adapter execution, lock file updates, `--require-pins` guard, platform/tag filtering |
 | `checker.rs` | Validates `.bin/` against `grip.lock` (version, SHA256, presence) |
@@ -84,6 +88,9 @@ binaries-manager/
 | `output.rs` | ANSI colors, respects `NO_COLOR` and TTY detection |
 | `platform.rs` | Detects Linux/macOS/Windows and x86_64/aarch64 |
 | `privilege.rs` | Detects root or passwordless sudo via `id -u` / `sudo -n true` |
+| `audit.rs` | `grip audit`: queries the OSV API for every `grip.lock` entry and prints findings |
+| `sbom.rs` | `grip export --format cyclonedx` / `spdx`: builds the SBOM documents from `grip.lock` |
+| `purl.rs` | Builds package URLs (`pkg:github/…`, `pkg:deb/…`, `pkg:generic/…`) used by the SBOM and OSV queries |
 | `suggest.rs` | `grip suggest` scanning; also exposes `parse_dockerfile_packages`, `classify`, and `verify_packages_sync` for `grip init` |
 
 ---
@@ -207,7 +214,7 @@ User runs: grip sync / grip add / etc.
 | `grip suggest` | Discover tool references in the project not declared in `grip.toml` | `--check` |
 | `grip env` | Output shell code to add `.bin/` to PATH (for `eval`) | `--shell {bash,zsh,fish,sh}` |
 
-**Global flags** (all commands): `-q/--quiet`, `-v/--verbose`, `--color {auto,always,never}`, `--project <DIR>`, `--directory <DIR>`, `--offline`, `--no-cache`, `--cache-dir <DIR>`, `--no-progress`
+**Global flags** (all commands): `-q/--quiet`, `-v/--verbose`, `--color {auto,always,never}`, `--project <DIR>`, `--directory <DIR>`, `--no-cache`, `--cache-dir <DIR>`
 
 ---
 
@@ -269,7 +276,6 @@ installed_at = "2024-03-21T16:20:00Z"
 |--------|-------------|
 | `make build` | `cargo build --release` |
 | `make test` | `cargo test` (unit tests, no Docker) |
-| `make test-integration-shell` | Shell adapter suite (no network) |
 | `make test-integration-apt` | APT adapter suite (Debian Bookworm container) |
 | `make test-integration-dnf` | DNF adapter suite (Fedora 40 container) |
 | `make test-integration-url` | URL adapter suite (network required) |
@@ -320,7 +326,7 @@ The DNF adapter and `installer.rs` discover binaries via direct PATH directory s
 Lock file writes use a tempfile + rename pattern to prevent corruption if the process crashes mid-write.
 
 ### Reproducibility
-Every installed binary's SHA-256 is recorded. `grip sync --locked` (CI mode) fails if the lock would change, catching any version drift.
+Every installed binary's SHA-256 is recorded. A re-download of the same URL must hash the same, or the install fails and the binary is removed. `grip sync --locked` (CI mode) fails before installing if `grip.lock` is out of date with `grip.toml`, catching any version drift.
 
 ### TOML Preservation
 Uses `indexmap::IndexMap` instead of `HashMap` to preserve the user's key ordering in `grip.toml` when re-serializing.
@@ -374,7 +380,7 @@ grip suggest
 
 # Add tools from GitHub (auto-installs; owner/repo implies --source github)
 grip add BurntSushi/ripgrep
-grip add jq rg fd           # multiple tools in one shot
+grip add jq ripgrep shellcheck  # multiple tools in one shot
 
 # Add a system package
 grip add ripgrep --source apt

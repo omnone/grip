@@ -80,21 +80,7 @@ pub fn parse_dockerfile_packages(path: &Path) -> Vec<DockerfilePackage> {
 
 /// Parse Dockerfile content string — shared by [`parse_dockerfile_packages`] and tests.
 fn parse_dockerfile_content_typed(content: &str) -> Vec<DockerfilePackage> {
-    let mut logical_lines: Vec<String> = Vec::new();
-    let mut buf = String::new();
-    for line in content.lines() {
-        if line.ends_with('\\') {
-            buf.push_str(line.trim_end_matches('\\'));
-            buf.push(' ');
-        } else {
-            buf.push_str(line);
-            logical_lines.push(std::mem::take(&mut buf));
-        }
-    }
-    if !buf.is_empty() {
-        logical_lines.push(buf);
-    }
-
+    let logical_lines = dockerfile_logical_lines(content);
     let mut seen: HashSet<String> = HashSet::new();
     let mut out: Vec<DockerfilePackage> = Vec::new();
 
@@ -120,6 +106,29 @@ fn parse_dockerfile_content_typed(content: &str) -> Vec<DockerfilePackage> {
         }
     }
     out
+}
+
+/// Join a Dockerfile's backslash continuations into one line per instruction. Comment lines
+/// are dropped first, as Docker does, so a comment inside a `RUN` list does not end it.
+fn dockerfile_logical_lines(content: &str) -> Vec<String> {
+    let mut logical_lines = Vec::new();
+    let mut buf = String::new();
+    for line in content.lines() {
+        if line.trim_start().starts_with('#') {
+            continue;
+        }
+        if let Some(head) = line.strip_suffix('\\') {
+            buf.push_str(head);
+            buf.push(' ');
+        } else {
+            buf.push_str(line);
+            logical_lines.push(std::mem::take(&mut buf));
+        }
+    }
+    if !buf.is_empty() {
+        logical_lines.push(buf);
+    }
+    logical_lines
 }
 
 /// Parse a space-separated package list, preserving `=`-style version pins.
@@ -597,7 +606,6 @@ pub fn run_suggest(root: Option<PathBuf>, opts: SuggestOptions) -> Result<usize,
     };
 
     let builtins = system_builtins();
-    let known = known_tools();
 
     let mut raw: HashMap<String, Vec<(String, usize)>> = HashMap::new();
 
@@ -617,10 +625,7 @@ pub fn run_suggest(root: Option<PathBuf>, opts: SuggestOptions) -> Result<usize,
         accumulate(&mut raw, name, label);
     }
 
-    let mut candidates: BTreeMap<
-        String,
-        (Option<(&'static str, &'static str)>, Vec<(String, usize)>),
-    > = BTreeMap::new();
+    let mut candidates: BTreeMap<String, Vec<(String, usize)>> = BTreeMap::new();
 
     for (name, occ) in raw {
         if name.len() < 2 || name.starts_with('-') {
@@ -632,8 +637,7 @@ pub fn run_suggest(root: Option<PathBuf>, opts: SuggestOptions) -> Result<usize,
         if already_declared.contains(&name) {
             continue;
         }
-        let info = known.get(name.as_str()).copied();
-        candidates.insert(name, (info, occ));
+        candidates.insert(name, occ);
     }
 
     let n = candidates.len();
@@ -645,10 +649,7 @@ pub fn run_suggest(root: Option<PathBuf>, opts: SuggestOptions) -> Result<usize,
     Ok(n)
 }
 
-fn print_suggestions(
-    candidates: &BTreeMap<String, (Option<(&'static str, &'static str)>, Vec<(String, usize)>)>,
-    color: bool,
-) {
+fn print_suggestions(candidates: &BTreeMap<String, Vec<(String, usize)>>, color: bool) {
     println!();
     if candidates.is_empty() {
         println!(
@@ -665,7 +666,8 @@ fn print_suggestions(
     );
     println!();
 
-    for (name, (info, occ)) in candidates {
+    let known = known_tools();
+    for (name, occ) in candidates {
         let found: Vec<String> = occ
             .iter()
             .map(|(lbl, cnt)| {
@@ -678,16 +680,13 @@ fn print_suggestions(
             .collect();
         let found_str = found.join(", ");
 
-        match info {
-            Some((repo, desc)) => {
-                let bullet = output::green(color, "✦");
-                println!("  {bullet}  {name:<20}  {repo}  —  {desc}");
-            }
-            None => {
-                let bullet = output::yellow(color, "?");
-                println!("  {bullet}  {name}");
-            }
-        }
+        let via = how_to_add(name, occ, &known);
+        let bullet = if via.has_add_command() {
+            output::green(color, "✦")
+        } else {
+            output::yellow(color, "?")
+        };
+        println!("  {bullet}  {name:<20}  {}", via.describe(name));
         println!(
             "     {:<20}  {}",
             "",
@@ -703,9 +702,129 @@ fn print_suggestions(
         "  {} suggestion{}  {}",
         output::green(color, &n.to_string()),
         if n == 1 { "" } else { "s" },
-        output::dim(color, "· run `grip add <name>` to add any of these")
+        output::dim(color, "· run a `grip add` line above to add that tool")
     );
     println!();
+}
+
+/// How a suggested tool can be added to `grip.toml`.
+#[derive(Debug, PartialEq)]
+enum AddVia {
+    /// In grip's curated list, with a known GitHub source.
+    Github {
+        repo: &'static str,
+        description: &'static str,
+    },
+    /// Named in a Dockerfile `apt` / `dnf` install line.
+    DockerfilePackage { manager: &'static str },
+    /// On PATH, installed by this host's system package.
+    HostPackage(String),
+    /// On PATH but not from a system package (pip, cargo, a manual install).
+    Unpackaged(PathBuf),
+    /// Not on PATH.
+    NotInstalled,
+}
+
+impl AddVia {
+    fn has_add_command(&self) -> bool {
+        !matches!(self, AddVia::Unpackaged(_) | AddVia::NotInstalled)
+    }
+
+    /// The `grip add` line for `name`, or why there is none.
+    fn describe(&self, name: &str) -> String {
+        match self {
+            AddVia::Github { repo, description } => {
+                format!("grip add {repo}  —  {description}")
+            }
+            AddVia::DockerfilePackage { manager } => {
+                let library_flag = if classify(name) == EntryKind::Library {
+                    " --library"
+                } else {
+                    ""
+                };
+                format!("grip add {name} --source {manager}{library_flag}")
+            }
+            AddVia::HostPackage(package) if package == name => format!("grip add {name}"),
+            AddVia::HostPackage(package) => format!("grip add {name} --package {package}"),
+            AddVia::Unpackaged(path) => {
+                format!("installed at {}, not from a system package", path.display())
+            }
+            AddVia::NotInstalled => "not installed on this machine".to_string(),
+        }
+    }
+}
+
+fn how_to_add(
+    name: &str,
+    found_in: &[(String, usize)],
+    known: &HashMap<&'static str, (&'static str, &'static str)>,
+) -> AddVia {
+    if let Some(&(repo, description)) = known.get(name) {
+        return AddVia::Github { repo, description };
+    }
+    if let Some(manager) = dockerfile_manager(found_in) {
+        return AddVia::DockerfilePackage { manager };
+    }
+    let Some(path) = crate::adapters::dnf::find_in_path(name) else {
+        return AddVia::NotInstalled;
+    };
+    match owning_package(name, &path) {
+        Some(package) => AddVia::HostPackage(package),
+        None => AddVia::Unpackaged(path),
+    }
+}
+
+/// The package manager of the Dockerfile install line that named this package, if any.
+/// Matches the ` (apt)` / ` (dnf)` suffix that [`scan_dockerfile`] puts on its labels.
+fn dockerfile_manager(found_in: &[(String, usize)]) -> Option<&'static str> {
+    found_in.iter().find_map(|(label, _)| {
+        if label.ends_with(" (apt)") {
+            Some("apt")
+        } else if label.ends_with(" (dnf)") {
+            Some("dnf")
+        } else {
+            None
+        }
+    })
+}
+
+/// The system package that installed `command` (found at `path`): `rpm -qf` on dnf hosts,
+/// `dpkg -S` on apt hosts. The same order as `grip add` picks its default source.
+fn owning_package(command: &str, path: &Path) -> Option<String> {
+    if crate::installer::which_exists("dnf") {
+        let out = std::process::Command::new("rpm")
+            .args(["-qf", "--queryformat", "%{NAME}\n"])
+            .arg(path)
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        return String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .next()
+            .map(str::to_string);
+    }
+    if crate::installer::which_exists("dpkg") {
+        // A glob, because on usrmerge hosts dpkg lists `/sbin/x` while PATH finds `/usr/sbin/x`.
+        let out = std::process::Command::new("dpkg")
+            .args(["-S", &format!("*bin/{command}")])
+            .output()
+            .ok()?;
+        return parse_dpkg_search(&String::from_utf8_lossy(&out.stdout));
+    }
+    None
+}
+
+/// The first package in `dpkg -S` output, such as `e2fsprogs: /sbin/tune2fs` or
+/// `libc-bin:amd64, musl: /usr/bin/ldd`.
+fn parse_dpkg_search(output: &str) -> Option<String> {
+    let line = output.lines().find(|l| !l.starts_with("diversion "))?;
+    let (packages, _path) = line.split_once(": ")?;
+    let first = packages.split(", ").next()?;
+    // Drop the `:amd64` architecture qualifier.
+    let name = first.split(':').next()?;
+    (!name.is_empty()).then(|| name.to_string())
 }
 
 // ── Shell history ─────────────────────────────────────────────────────────────
@@ -741,8 +860,10 @@ fn scan_shell_history() -> HashMap<String, usize> {
 // ── Project file scanning ─────────────────────────────────────────────────────
 
 /// Scan Makefile, scripts/, .github/workflows/, and Dockerfiles relative to `root`.
+/// Calls to shell functions defined in the scanned scripts are dropped.
 fn scan_project_files(root: &Path) -> Vec<(String, String)> {
     let mut out = Vec::new();
+    let mut defined_functions = HashSet::new();
 
     for name in &["Makefile", "makefile", "GNUmakefile"] {
         let p = root.join(name);
@@ -754,7 +875,7 @@ fn scan_project_files(root: &Path) -> Vec<(String, String)> {
     for dir_name in &["scripts", "script", "bin", "hack", "tools"] {
         let d = root.join(dir_name);
         if d.is_dir() {
-            scan_shell_dir(&d, root, &mut out);
+            scan_shell_dir(&d, root, &mut out, &mut defined_functions);
         }
     }
 
@@ -765,6 +886,7 @@ fn scan_project_files(root: &Path) -> Vec<(String, String)> {
 
     scan_dockerfiles(root, &mut out);
 
+    out.retain(|(name, _)| !defined_functions.contains(name));
     out
 }
 
@@ -780,18 +902,25 @@ fn scan_makefile(path: &Path, root: &Path, out: &mut Vec<(String, String)>) {
     let Ok(content) = fs::read_to_string(path) else {
         return;
     };
-    for line in content.lines() {
+    for line in shell_logical_lines(&content) {
         if !line.starts_with('\t') {
             continue;
         }
-        let cmd = line.trim().trim_start_matches(|c| c == '@' || c == '-');
-        if let Some(name) = extract_command_name(cmd) {
-            out.push((name, label.clone()));
+        let recipe = line.trim().trim_start_matches(['@', '-']);
+        for command in shell_commands(recipe) {
+            if let Some(name) = extract_command_name(command) {
+                out.push((name, label.clone()));
+            }
         }
     }
 }
 
-fn scan_shell_dir(dir: &Path, root: &Path, out: &mut Vec<(String, String)>) {
+fn scan_shell_dir(
+    dir: &Path,
+    root: &Path,
+    out: &mut Vec<(String, String)>,
+    defined_functions: &mut HashSet<String>,
+) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
@@ -802,7 +931,7 @@ fn scan_shell_dir(dir: &Path, root: &Path, out: &mut Vec<(String, String)>) {
         }
         let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
         if matches!(ext, "sh" | "bash" | "zsh") || has_shell_shebang(&p) {
-            scan_shell_file(&p, root, out);
+            scan_shell_file(&p, root, out, defined_functions);
         }
     }
 }
@@ -823,16 +952,167 @@ fn has_shell_shebang(path: &Path) -> bool {
             || first.contains("env zsh"))
 }
 
-fn scan_shell_file(path: &Path, root: &Path, out: &mut Vec<(String, String)>) {
+fn scan_shell_file(
+    path: &Path,
+    root: &Path,
+    out: &mut Vec<(String, String)>,
+    defined_functions: &mut HashSet<String>,
+) {
     let label = rel_label(path, root);
     let Ok(content) = fs::read_to_string(path) else {
         return;
     };
-    for line in content.lines() {
-        if let Some(name) = extract_command_name(line) {
-            out.push((name, label.clone()));
+    for line in shell_logical_lines(&content) {
+        let commands_text = match shell_function_definition(&line) {
+            Some(name) => {
+                defined_functions.insert(name);
+                line.split_once('{').map_or("", |(_, body)| body)
+            }
+            None => line.as_str(),
+        };
+        for command in shell_commands(commands_text) {
+            if let Some(name) = extract_command_name(command) {
+                out.push((name, label.clone()));
+            }
         }
     }
+}
+
+/// The name a line defines as a shell function (`name() {`, `function name {`), if any.
+fn shell_function_definition(line: &str) -> Option<String> {
+    let line = line.trim();
+    let name = match line.strip_prefix("function ") {
+        Some(rest) => rest
+            .trim_start()
+            .split(|c: char| c.is_whitespace() || c == '(')
+            .next()?,
+        None => line.split_once("()")?.0.trim_end(),
+    };
+    is_valid_tool_name(name).then(|| name.to_lowercase())
+}
+
+/// Split shell text into logical command lines: backslash continuations and quoted strings
+/// spanning several lines become one line, and heredoc bodies are dropped.
+fn shell_logical_lines(content: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut current = String::new();
+    let mut open_quote: Option<char> = None;
+    let mut heredoc_end: Option<String> = None;
+    for line in content.lines() {
+        if let Some(end) = &heredoc_end {
+            if line.trim() == end {
+                heredoc_end = None;
+            }
+            continue;
+        }
+        open_quote = open_quote_after(line, open_quote);
+        if open_quote.is_some() {
+            current.push_str(line);
+            current.push(' ');
+            continue;
+        }
+        if let Some(head) = line.strip_suffix('\\') {
+            current.push_str(head);
+            current.push(' ');
+            continue;
+        }
+        current.push_str(line);
+        heredoc_end = heredoc_delimiter(&current);
+        lines.push(std::mem::take(&mut current));
+    }
+    if !current.is_empty() {
+        lines.push(current);
+    }
+    lines
+}
+
+/// Split a logical shell line into its commands at unquoted `;`, `|` and `&` (so also `&&`,
+/// `||`), but not at the `&` of a redirection (`2>&1`, `&>log`). A `#` comment ends the line.
+fn shell_commands(line: &str) -> Vec<&str> {
+    let line = strip_case_pattern(line);
+    let bytes = line.as_bytes();
+    let mut commands = Vec::new();
+    let mut open_quote: Option<u8> = None;
+    let mut start = 0;
+    let mut end = bytes.len();
+    let mut i = 0;
+    while i < bytes.len() {
+        let byte = bytes[i];
+        let is_redirection = byte == b'&'
+            && ((i > 0 && matches!(bytes[i - 1], b'>' | b'<')) || bytes.get(i + 1) == Some(&b'>'));
+        match (open_quote, byte) {
+            (Some(b'\''), b'\'') => open_quote = None,
+            (Some(b'\''), _) => {}
+            (_, b'\\') => i += 1,
+            (Some(_), b'"') => open_quote = None,
+            (Some(_), _) => {}
+            (None, b'\'' | b'"') => open_quote = Some(byte),
+            (None, b'#') if i == 0 || bytes[i - 1].is_ascii_whitespace() => {
+                end = i;
+                break;
+            }
+            (None, b'&') if is_redirection => {}
+            (None, b';' | b'|' | b'&') => {
+                commands.push(&line[start..i]);
+                start = i + 1;
+            }
+            (None, _) => {}
+        }
+        i += 1;
+    }
+    commands.push(&line[start..end]);
+    commands
+}
+
+/// Drop a `case` arm's pattern (`x86_64|amd64)`) so the command after it is read instead.
+fn strip_case_pattern(line: &str) -> &str {
+    let trimmed = line.trim_start();
+    let first_word = trimmed.split_whitespace().next().unwrap_or("");
+    let is_case_pattern =
+        first_word.contains(')') && !first_word.starts_with(['(', '$', '`', '"', '\'']);
+    match trimmed.find(')') {
+        Some(end) if is_case_pattern => &trimmed[end + 1..],
+        _ => line,
+    }
+}
+
+/// Follow `'` and `"` through one line, starting inside `open` (a quote left open by earlier
+/// lines), and return the quote still open at its end. A `#` comment ends the scan, so an
+/// apostrophe in a comment opens nothing.
+fn open_quote_after(line: &str, mut open: Option<char>) -> Option<char> {
+    let mut chars = line.chars();
+    let mut previous = ' ';
+    while let Some(c) = chars.next() {
+        match (open, c) {
+            (Some('\''), '\'') => open = None,
+            (Some('\''), _) => {}
+            (_, '\\') => {
+                chars.next();
+            }
+            (Some('"'), '"') => open = None,
+            (Some(_), _) => {}
+            (None, '\'' | '"') => open = Some(c),
+            (None, '#') if previous.is_whitespace() => break,
+            (None, _) => {}
+        }
+        previous = c;
+    }
+    open
+}
+
+/// The word that ends a heredoc started on this line (`<<EOF`, `<<-'EOF'`), if any.
+/// A here-string (`<<<`) starts no heredoc.
+fn heredoc_delimiter(line: &str) -> Option<String> {
+    let (_, rest) = line.split_once("<<")?;
+    if rest.starts_with('<') {
+        return None;
+    }
+    let rest = rest.strip_prefix('-').unwrap_or(rest).trim_start();
+    let word = rest.split_whitespace().next()?;
+    let word = word.trim_matches(|c| c == '\'' || c == '"');
+    let is_identifier = word.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && word.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    is_identifier.then(|| word.to_string())
 }
 
 fn scan_ci_yaml_dir(dir: &Path, root: &Path, out: &mut Vec<(String, String)>) {
@@ -856,30 +1136,49 @@ fn scan_ci_yaml(path: &Path, root: &Path, out: &mut Vec<(String, String)>) {
     let Ok(content) = fs::read_to_string(path) else {
         return;
     };
-    let mut in_run = false;
-    for line in content.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with("run:") {
-            in_run = true;
-            let after = trimmed.strip_prefix("run:").unwrap_or("").trim();
-            let after = after.trim_matches('"').trim_matches('\'');
-            if !after.is_empty() && after != "|" && after != "|-" {
-                if let Some(name) = extract_command_name(after) {
+    for script in ci_run_scripts(&content) {
+        for line in shell_logical_lines(&script) {
+            for command in shell_commands(&line) {
+                if let Some(name) = extract_command_name(command) {
                     out.push((name, label.clone()));
                 }
-            }
-            continue;
-        }
-        if in_run {
-            if line.starts_with(' ') || line.starts_with('\t') {
-                if let Some(name) = extract_command_name(trimmed) {
-                    out.push((name, label.clone()));
-                }
-            } else if !trimmed.is_empty() {
-                in_run = false;
             }
         }
     }
+}
+
+/// The shell scripts under a CI file's `run:` keys: the inline value, or the block indented
+/// below `run: |`.
+fn ci_run_scripts(content: &str) -> Vec<String> {
+    let mut scripts = Vec::new();
+    // Column of the open block's `run:` key, and the script collected so far.
+    let mut block: Option<(usize, String)> = None;
+    for line in content.lines() {
+        if let Some((key_column, script)) = &mut block {
+            let indent = line.len() - line.trim_start().len();
+            if line.trim().is_empty() || indent > *key_column {
+                script.push_str(line.trim_start());
+                script.push('\n');
+                continue;
+            }
+            scripts.push(std::mem::take(script));
+            block = None;
+        }
+        let key = line.trim_start().trim_start_matches("- ");
+        let Some(value) = key.strip_prefix("run:") else {
+            continue;
+        };
+        let value = value.trim();
+        if value.is_empty() || value.starts_with(['|', '>']) {
+            block = Some((line.len() - key.len(), String::new()));
+        } else {
+            scripts.push(value.trim_matches('"').trim_matches('\'').to_string());
+        }
+    }
+    if let Some((_, script)) = block {
+        scripts.push(script);
+    }
+    scripts
 }
 
 // ── Dockerfile scanning ───────────────────────────────────────────────────────
@@ -912,23 +1211,7 @@ fn scan_dockerfile(path: &Path, root: &Path, out: &mut Vec<(String, String)>) {
         return;
     };
 
-    let mut logical_lines: Vec<String> = Vec::new();
-    let mut buf = String::new();
-    for line in content.lines() {
-        if line.ends_with('\\') {
-            buf.push_str(line.trim_end_matches('\\'));
-            buf.push(' ');
-        } else {
-            buf.push_str(line);
-            logical_lines.push(buf.clone());
-            buf.clear();
-        }
-    }
-    if !buf.is_empty() {
-        logical_lines.push(buf);
-    }
-
-    for line in &logical_lines {
+    for line in &dockerfile_logical_lines(&content) {
         let trimmed = line.trim();
         if let Some(rest) =
             extract_pkg_manager_install(trimmed, &["apt-get install", "apt install"])
@@ -1229,6 +1512,17 @@ fn accumulate(raw: &mut HashMap<String, Vec<(String, usize)>>, name: String, lab
     }
 }
 
+/// Shell keywords that a command can follow on the same line.
+const SHELL_PREFIX_KEYWORDS: &[&str] = &["if", "then", "else", "elif", "while", "until", "do", "!"];
+
+/// Shell keywords that start no command.
+const SHELL_SYNTAX_WORDS: &[&str] = &[
+    "fi", "done", "esac", "case", "for", "in", "function", "select",
+];
+
+/// A command with one of these extensions is a script file, not an installable tool.
+const SCRIPT_EXTENSIONS: &[&str] = &["sh", "bash", "zsh", "py", "pl", "rb"];
+
 /// Extract the leading command name from a shell-like line.
 /// Returns `None` for blank lines, comments, variable assignments, etc.
 fn extract_command_name(line: &str) -> Option<String> {
@@ -1250,8 +1544,26 @@ fn extract_command_name(line: &str) -> Option<String> {
         return None;
     }
 
-    let token = line.split_whitespace().next()?;
+    let mut tokens = line.split_whitespace();
+    let mut token = tokens.next()?;
+    // `if grep …`, `then make …`: the command follows the keyword.
+    while SHELL_PREFIX_KEYWORDS.contains(&token) {
+        token = tokens.next()?;
+    }
+    if SHELL_SYNTAX_WORDS.contains(&token) {
+        return None;
+    }
+    // A relative path (`./configure`, `scripts/build.sh`) runs a file from the repo itself.
+    if token.contains('/') && !token.starts_with('/') {
+        return None;
+    }
     let token = token.rsplit('/').next().unwrap_or(token);
+    if SCRIPT_EXTENSIONS
+        .iter()
+        .any(|ext| token.ends_with(&format!(".{ext}")))
+    {
+        return None;
+    }
 
     if token.starts_with('$')
         || token.starts_with('-')
@@ -1432,6 +1744,17 @@ fn system_builtins() -> HashSet<&'static str> {
         "continue",
         "shift",
         "builtin",
+        "local",
+        "declare",
+        "readonly",
+        "typeset",
+        "let",
+        "trap",
+        "umask",
+        "ulimit",
+        "getopts",
+        "shopt",
+        "print",
         "ls",
         "cat",
         "cp",
@@ -1580,6 +1903,13 @@ fn system_builtins() -> HashSet<&'static str> {
         "cal",
         "time",
         "sleep",
+        "sync",
+        "base64",
+        "install",
+        "chroot",
+        "setsid",
+        "mapfile",
+        "readarray",
         "wait",
         "timeout",
         "watch",
@@ -1788,8 +2118,279 @@ mod tests {
     }
 
     #[test]
-    fn strip_path_prefix() {
-        assert_eq!(extract_command_name("./bin/jq --help"), Some("jq".into()));
+    fn strip_absolute_path_prefix() {
+        assert_eq!(
+            extract_command_name("/usr/local/bin/jq --help"),
+            Some("jq".into())
+        );
+    }
+
+    #[test]
+    fn skip_relative_path_to_repo_file() {
+        assert!(extract_command_name("./bin/jq --help").is_none());
+        assert!(extract_command_name("scripts/build.sh --release").is_none());
+    }
+
+    #[test]
+    fn command_after_shell_keyword_is_extracted() {
+        assert_eq!(
+            extract_command_name("if grep -q x f; then"),
+            Some("grep".into())
+        );
+        assert_eq!(
+            extract_command_name("then shellcheck a.sh"),
+            Some("shellcheck".into())
+        );
+        assert_eq!(extract_command_name("if ! jq . f; then"), Some("jq".into()));
+    }
+
+    #[test]
+    fn shell_syntax_words_are_not_commands() {
+        for line in [
+            "fi",
+            "done",
+            "esac",
+            "else",
+            "then",
+            "case $x in",
+            "for f in *; do",
+        ] {
+            assert!(extract_command_name(line).is_none(), "{line}");
+        }
+    }
+
+    #[test]
+    fn logical_lines_join_backslash_continuations() {
+        let lines =
+            shell_logical_lines("apt-get purge -y \\\n  wolfram-engine \\\n  scratch\njq .\n");
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].starts_with("apt-get purge"));
+        assert!(lines[0].contains("scratch"));
+        assert_eq!(lines[1], "jq .");
+    }
+
+    #[test]
+    fn logical_lines_drop_heredoc_bodies() {
+        let script = "cat <<'EOF' > out\nyou should not see this\nEOF\ncat <<-END\n\tmore text\n\tEND\nrg x\n";
+        let lines = shell_logical_lines(script);
+        assert_eq!(lines, vec!["cat <<'EOF' > out", "cat <<-END", "rg x"]);
+    }
+
+    #[test]
+    fn here_string_is_not_a_heredoc() {
+        let lines = shell_logical_lines("grep x <<< \"$v\"\nfd y\n");
+        assert_eq!(lines, vec!["grep x <<< \"$v\"", "fd y"]);
+    }
+
+    #[test]
+    fn logical_lines_join_multiline_quoted_strings() {
+        let script = "echo \"Usage: tool\n  you pass a file\n\"\nshellcheck a.sh\n";
+        let lines = shell_logical_lines(script);
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].starts_with("echo"));
+        assert_eq!(lines[1], "shellcheck a.sh");
+    }
+
+    #[test]
+    fn shell_commands_split_at_unquoted_separators() {
+        assert_eq!(
+            shell_commands("cd x && make; ufw allow 1 | tee log || true"),
+            vec![
+                "cd x ",
+                "",
+                " make",
+                " ufw allow 1 ",
+                " tee log ",
+                "",
+                " true"
+            ]
+        );
+        assert_eq!(
+            shell_commands("echo 'a; b' \"c | d\""),
+            vec!["echo 'a; b' \"c | d\""]
+        );
+        assert_eq!(shell_commands("make # lint; test"), vec!["make "]);
+        assert_eq!(
+            shell_commands("make 2>&1 | tee log"),
+            vec!["make 2>&1 ", " tee log"]
+        );
+        assert_eq!(shell_commands("make >&build.log"), vec!["make >&build.log"]);
+        assert_eq!(shell_commands("make &>build.log"), vec!["make &>build.log"]);
+    }
+
+    #[test]
+    fn one_line_function_body_is_scanned() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let script = tmp.path().join("lib.sh");
+        fs::write(&script, "pretty() { jq . \"$1\"; }\n").unwrap();
+        let mut found = Vec::new();
+        let mut functions = HashSet::new();
+        scan_shell_file(&script, tmp.path(), &mut found, &mut functions);
+        assert!(functions.contains("pretty"));
+        assert_eq!(found, vec![("jq".to_string(), "lib.sh".to_string())]);
+    }
+
+    #[test]
+    fn dockerfile_labels_carry_the_package_manager() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let dockerfile = tmp.path().join("Dockerfile");
+        fs::write(&dockerfile, "RUN apt-get install -y jq\n").unwrap();
+        let mut found = Vec::new();
+        scan_dockerfile(&dockerfile, tmp.path(), &mut found);
+        let found_in: Vec<(String, usize)> =
+            found.into_iter().map(|(_, label)| (label, 1)).collect();
+        assert_eq!(dockerfile_manager(&found_in), Some("apt"));
+    }
+
+    #[test]
+    fn case_arm_patterns_are_not_commands() {
+        assert_eq!(
+            shell_commands("  x86_64|amd64) ARCH=amd64 ;;"),
+            vec![" ARCH=amd64 ", "", ""]
+        );
+        assert_eq!(shell_commands("start) do_start ;;")[0], " do_start ");
+        assert_eq!(shell_commands("(cd x && make)")[0], "(cd x ");
+    }
+
+    #[test]
+    fn dockerfile_comment_inside_run_list_keeps_the_list() {
+        let lines = dockerfile_logical_lines(
+            "RUN apt-get install -y \\\n    jq \\\n    # Without these LibreOffice\n    # reflows\n    poppler-utils\n",
+        );
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].contains("poppler-utils"));
+        assert!(!lines[0].contains("LibreOffice"));
+    }
+
+    #[test]
+    fn add_lines_for_each_source() {
+        let github = AddVia::Github {
+            repo: "sharkdp/fd",
+            description: "Fast find alternative",
+        };
+        assert_eq!(
+            github.describe("fd"),
+            "grip add sharkdp/fd  —  Fast find alternative"
+        );
+        let apt = AddVia::DockerfilePackage { manager: "apt" };
+        assert_eq!(apt.describe("jq"), "grip add jq --source apt");
+        assert_eq!(
+            apt.describe("libssl-dev"),
+            "grip add libssl-dev --source apt --library"
+        );
+        let same_name = AddVia::HostPackage("jq".into());
+        assert_eq!(same_name.describe("jq"), "grip add jq");
+        let other_name = AddVia::HostPackage("e2fsprogs".into());
+        assert_eq!(
+            other_name.describe("tune2fs"),
+            "grip add tune2fs --package e2fsprogs"
+        );
+        assert!(!AddVia::NotInstalled.has_add_command());
+        assert!(!AddVia::Unpackaged(PathBuf::from("/x/y")).has_add_command());
+    }
+
+    #[test]
+    fn how_to_add_prefers_curated_then_dockerfile() {
+        let known = known_tools();
+        let from_dockerfile = vec![("Dockerfile (dnf)".to_string(), 1)];
+        assert!(matches!(
+            how_to_add("fd", &from_dockerfile, &known),
+            AddVia::Github { .. }
+        ));
+        assert_eq!(
+            how_to_add("openssl-devel", &from_dockerfile, &known),
+            AddVia::DockerfilePackage { manager: "dnf" }
+        );
+        let from_script = vec![("scripts/a.sh".to_string(), 1)];
+        assert_eq!(
+            how_to_add("grip-no-such-command-xyz", &from_script, &known),
+            AddVia::NotInstalled
+        );
+    }
+
+    #[test]
+    fn parse_dpkg_search_takes_the_first_package() {
+        assert_eq!(
+            parse_dpkg_search("e2fsprogs: /sbin/tune2fs\n"),
+            Some("e2fsprogs".into())
+        );
+        assert_eq!(
+            parse_dpkg_search("libc-bin:amd64, musl: /usr/bin/ldd\n"),
+            Some("libc-bin".into())
+        );
+        assert_eq!(
+            parse_dpkg_search("diversion by dash from: /bin/sh\ndash: /bin/sh\n"),
+            Some("dash".into())
+        );
+        assert_eq!(parse_dpkg_search(""), None);
+    }
+
+    #[test]
+    fn script_files_are_not_tools() {
+        assert!(extract_command_name("/root/custom_startup.sh").is_none());
+        assert!(extract_command_name("/opt/tool/run.py --x").is_none());
+    }
+
+    #[test]
+    fn apostrophe_in_comment_opens_no_quote() {
+        let lines = shell_logical_lines("make # don't worry\njq .\n");
+        assert_eq!(lines, vec!["make # don't worry", "jq ."]);
+    }
+
+    #[test]
+    fn shell_function_definitions_are_recognised() {
+        assert_eq!(
+            shell_function_definition("check_fstab() {"),
+            Some("check_fstab".into())
+        );
+        assert_eq!(
+            shell_function_definition("do_start () {"),
+            Some("do_start".into())
+        );
+        assert_eq!(
+            shell_function_definition("function bootstrap {"),
+            Some("bootstrap".into())
+        );
+        assert_eq!(
+            shell_function_definition("function zero() {"),
+            Some("zero".into())
+        );
+        assert!(shell_function_definition("echo \"a()\"").is_none());
+    }
+
+    #[test]
+    fn ci_run_scripts_reads_inline_and_block_values() {
+        let yaml = "steps:\n  - run: make lint\n  - name: Test\n    run: |\n      shellcheck a.sh\n\n      jq . f\n  - name: Don't stop\n    uses: x/y@v1\n";
+        let scripts = ci_run_scripts(yaml);
+        assert_eq!(scripts, vec!["make lint", "shellcheck a.sh\n\njq . f\n"]);
+    }
+
+    #[test]
+    fn project_scan_skips_local_functions_heredocs_and_package_lists() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let scripts = tmp.path().join("scripts");
+        std::fs::create_dir(&scripts).unwrap();
+        std::fs::write(
+            scripts.join("setup.sh"),
+            "#!/bin/bash\n\
+             check_partitions() {\n  lsblk\n}\n\
+             if check_partitions; then\n  shellcheck x.sh\nfi\n\
+             cat <<EOF\nyou need to reboot\nEOF\n\
+             apt-get purge -y \\\n  wolfram-engine \\\n  scratch\n\
+             ./scripts/other.sh\n\
+             if [ -n \"$x\" ]; then \\\n  ufw allow 22; \\\n  dpkg-deb -x a.deb out; \\\nfi\n",
+        )
+        .unwrap();
+
+        let names: Vec<String> = scan_project_files(tmp.path())
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+
+        assert_eq!(
+            names,
+            vec!["lsblk", "shellcheck", "cat", "apt-get", "ufw", "dpkg-deb"]
+        );
     }
 
     #[test]

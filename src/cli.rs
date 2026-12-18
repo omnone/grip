@@ -55,15 +55,9 @@ pub struct Cli {
     /// Change to DIR before running any command.
     #[arg(long, global = true, value_name = "DIR")]
     pub directory: Option<std::path::PathBuf>,
-    /// Disable all network access; rely only on local cache and installed state.
-    #[arg(long, global = true)]
-    pub offline: bool,
     /// Bypass the local download cache for this run.
     #[arg(long, global = true)]
     pub no_cache: bool,
-    /// Hide all progress output (spinners, progress bars).
-    #[arg(long, global = true)]
-    pub no_progress: bool,
     /// Override the cache directory. Also settable via GRIP_CACHE_DIR.
     #[arg(long, global = true, value_name = "DIR")]
     pub cache_dir: Option<std::path::PathBuf>,
@@ -175,7 +169,7 @@ pub enum Commands {
     Lock {
         #[command(subcommand)]
         action: Option<LockAction>,
-        /// Assert grip.lock is up to date; exit 1 if a re-lock would modify it
+        /// Assert grip.lock matches grip.toml (no network); exit 1 and list stale entries if not
         #[arg(long, conflicts_with_all = ["upgrade", "upgrade_package", "dry_run"])]
         check: bool,
         /// Show what would be written to grip.lock without modifying the file
@@ -197,12 +191,13 @@ pub enum Commands {
     },
     /// Download and install any missing binaries from grip.toml into .bin/
     ///
-    /// The project is re-locked before syncing unless --locked or --frozen is provided.
+    /// Entries whose grip.lock record no longer matches grip.toml are re-resolved first,
+    /// unless --locked or --frozen is provided.
     Sync {
-        /// Fail if grip.lock would change (for CI)
-        #[arg(long)]
+        /// Fail before installing if grip.lock is out of date with grip.toml (for CI)
+        #[arg(long, conflicts_with = "frozen")]
         locked: bool,
-        /// Do not update grip.lock; install exactly what is already recorded in it
+        /// Install exactly what grip.lock records and never write grip.lock
         #[arg(long)]
         frozen: bool,
         /// Verify .bin/ matches grip.lock without installing or modifying anything; exit 1 on mismatch
@@ -228,10 +223,10 @@ pub enum Commands {
         /// Skip the pre-run sync; run with whatever is already in .bin/
         #[arg(long)]
         no_sync: bool,
-        /// When syncing before run, fail if grip.lock would change
-        #[arg(long)]
+        /// When syncing before run, fail if grip.lock is out of date with grip.toml
+        #[arg(long, conflicts_with = "frozen")]
         locked: bool,
-        /// When syncing before run, do not update grip.lock
+        /// When syncing before run, never write grip.lock
         #[arg(long)]
         frozen: bool,
         #[arg(required = true, trailing_var_arg = true)]

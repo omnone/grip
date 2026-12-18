@@ -252,12 +252,6 @@ impl SourceAdapter for GithubAdapter {
         let binary_sha256 =
             crate::checksum::sha256_file(&bin_dir.join(name)).map_err(GripError::Io)?;
 
-        // Symlink into ~/.local/bin/ so the binary is on PATH without `grip env`.
-        crate::bin_dir::link_to_user_path(bin_dir, name).ok();
-        for extra in &extra_installed {
-            crate::bin_dir::link_to_user_path(bin_dir, extra).ok();
-        }
-
         pb.finish_with_message(format!(
             "{} {name}  {version}",
             output::success_checkmark(colored)
@@ -277,7 +271,7 @@ impl SourceAdapter for GithubAdapter {
 }
 
 /// Returns `true` if `v` looks like a semver range rather than a pinned version.
-fn is_version_range(v: &str) -> bool {
+pub(crate) fn is_version_range(v: &str) -> bool {
     let t = v.trim();
     t.starts_with(['^', '~', '>', '<', '=', '*']) || t.contains(".*") || t.contains(" ")
 }

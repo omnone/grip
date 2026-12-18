@@ -8,7 +8,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, OnceLock};
 
-use crate::adapters::SourceAdapter;
+use crate::adapters::{is_installed_at, SourceAdapter};
 use crate::bin_dir::{sha256_of_installed, symlink_binary};
 use crate::checksum::sha256_file;
 use crate::config::lockfile::LockEntry;
@@ -80,8 +80,8 @@ impl SourceAdapter for DnfAdapter {
 
         let cmd_name = d.binary.as_deref().unwrap_or(name);
 
-        // If already on PATH, skip installation and just symlink.
-        if find_in_path(cmd_name).is_none() {
+        // Skip dnf when the package is already installed at the wanted version.
+        if !is_installed_at(d.version.as_deref(), installed_version(&d.package)) {
             let priv_mode = check_privileges()?;
 
             // Issue 1: install repo RPMs before the main package.
@@ -486,7 +486,7 @@ fn which_exists(cmd: &str) -> bool {
 }
 
 /// Searches PATH directories for `cmd` and returns the full path if found.
-fn find_in_path(cmd: &str) -> Option<std::path::PathBuf> {
+pub(crate) fn find_in_path(cmd: &str) -> Option<std::path::PathBuf> {
     std::env::var_os("PATH").and_then(|path| {
         std::env::split_paths(&path)
             .map(|dir| dir.join(cmd))

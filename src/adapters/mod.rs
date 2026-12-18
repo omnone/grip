@@ -54,3 +54,35 @@ pub fn get_adapter(entry: &BinaryEntry, cache: Option<Arc<Cache>>) -> Box<dyn So
         BinaryEntry::Url(_) => Box::new(url::UrlAdapter { cache }),
     }
 }
+
+/// Returns `true` when a package is installed at the `wanted` version, or at any version when
+/// unpinned. `installed` is the version the system package manager reports, if any.
+pub(crate) fn is_installed_at(wanted: Option<&str>, installed: Option<String>) -> bool {
+    match (wanted, installed) {
+        (_, None) => false,
+        (None, Some(_)) => true,
+        (Some(wanted), Some(installed)) => installed == wanted,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_installed_at;
+
+    #[test]
+    fn is_installed_at_requires_an_installed_version() {
+        assert!(!is_installed_at(None, None));
+        assert!(!is_installed_at(Some("1.7.1-1"), None));
+    }
+
+    #[test]
+    fn is_installed_at_accepts_any_version_when_unpinned() {
+        assert!(is_installed_at(None, Some("1.6-2".into())));
+    }
+
+    #[test]
+    fn is_installed_at_compares_the_pinned_version() {
+        assert!(is_installed_at(Some("1.7.1-1"), Some("1.7.1-1".into())));
+        assert!(!is_installed_at(Some("1.7.1-1"), Some("1.6-2".into())));
+    }
+}

@@ -179,7 +179,7 @@ fn print_findings(findings: &[(&LockEntry, &[OsvVuln])], total: usize, color: bo
         "  {}",
         output::dim(
             color,
-            "Run `grip update <name>` to upgrade a vulnerable tool."
+            "Run `grip lock --upgrade-package <name>` to upgrade a vulnerable tool."
         )
     );
     println!();

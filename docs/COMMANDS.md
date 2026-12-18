@@ -10,14 +10,14 @@
 | [`grip add <name>...`](#grip-add-name) | Add one or more tools to `grip.toml` and install them immediately |
 | [`grip remove <name>...`](#grip-remove-name) | Remove tools from `grip.toml`, `grip.lock`, and `.bin/` |
 | [`grip lock`](#grip-lock) | Resolve versions and write `grip.lock` without installing anything |
-| [`grip lock --check`](#grip-lock) | Assert the lockfile is up to date; exit `1` if a re-lock would change it |
+| [`grip lock --check`](#grip-lock) | Assert `grip.lock` matches `grip.toml`; exit `1` and list stale entries if not |
 | [`grip lock --upgrade`](#grip-lock) | Re-resolve all entries to their latest available version |
 | [`grip lock --upgrade-package <n>`](#grip-lock) | Re-resolve a single entry to its latest available version |
 | [`grip lock verify`](#grip-lock-verify) | Re-hash every `.bin/` binary and compare against `grip.lock` |
 | [`grip lock pin`](#grip-lock-pin) | Write installed versions from `grip.lock` back into `grip.toml` |
 | [`grip sync`](#grip-sync) | Install all missing tools from `grip.toml` into `.bin/` |
 | [`grip sync --check`](#grip-sync) | Verify `.bin/` matches `grip.lock` without installing anything |
-| [`grip sync --locked`](#grip-sync) | Install; fail if `grip.lock` would change (CI mode) |
+| [`grip sync --locked`](#grip-sync) | Install; fail first if `grip.lock` is out of date with `grip.toml` (CI mode) |
 | [`grip run [--] <cmd>`](#grip-run----cmd-args) | Run a command with `.bin/` on `PATH`; auto-syncs by default |
 | [`grip tree`](#grip-tree) | List installed entries with versions, sources, and timestamps |
 | [`grip cache <sub>`](#grip-cache) | Manage the local download cache (`dir`, `size`, `clean`, `prune`) |
@@ -26,7 +26,7 @@
 | [`grip suggest`](#grip-suggest) | Discover unmanaged tool references in your project |
 | [`grip env`](#grip-env) | Print shell code to add `.bin/` to `PATH` |
 
-**Global flags** available on every command: `--project <DIR>`, `--directory <DIR>`, `--offline`, `--no-cache`, `--cache-dir <DIR>`, `--no-progress`, `-q/--quiet`, `-v/--verbose`, `--color`. → [details](#global-flags)
+**Global flags** available on every command: `--project <DIR>`, `--directory <DIR>`, `--no-cache`, `--cache-dir <DIR>`, `-q/--quiet`, `-v/--verbose`, `--color`. → [details](#global-flags)
 
 ---
 
@@ -41,9 +41,7 @@ These work with every command:
 | `--color auto\|always\|never` | ANSI color control; default `auto` (respects `NO_COLOR`) |
 | `--project <DIR>` | Override the project root (skips `grip.toml` walk; useful in containers) |
 | `--directory <DIR>` | Change to DIR before running any command (relative paths resolved from DIR) |
-| `--offline` | Disable all network access; rely only on the local cache and installed state |
 | `--no-cache` | Bypass the local download cache for this run |
-| `--no-progress` | Hide all progress output (spinners, progress bars) |
 | `--cache-dir <DIR>` | Override the cache directory; also settable via `GRIP_CACHE_DIR` |
 
 ---
@@ -152,14 +150,18 @@ grip remove ripgrep --no-sync       # remove from manifest/lock but keep .bin/ri
 
 ### `grip lock`
 
-Manages `grip.lock`. Without flags, resolves every entry in `grip.toml` to its latest
-matching version (respecting semver ranges and pins) and writes the result to `grip.lock`.
-No binaries are installed or removed.
+Manages `grip.lock`. Without flags, resolves every binary in `grip.toml` that is missing from
+`grip.lock` or no longer matches it (a changed pin, semver range, source, or URL) and writes the
+result to `grip.lock`. Entries that already match are left alone. No binaries are installed or
+removed. Libraries are recorded by `grip sync`, not by `grip lock`, and `--check` and
+`grip sync --locked` compare binaries only; `grip sync` reinstalls a library whose installed
+version differs from its pin.
 
 ```sh
 grip lock                                # update lock file from manifest
-grip lock --check                        # assert lock file is up-to-date; exit 1 if not
+grip lock --check                        # assert lock matches grip.toml; exit 1 if not (no network)
 grip lock --dry-run                      # show what would change; do not write
+grip lock --upgrade --dry-run            # list entries with newer versions; do not write
 grip lock --upgrade                      # re-resolve all entries to latest available
 grip lock --upgrade-package ripgrep      # re-resolve a single entry
 grip lock --upgrade-package jq --upgrade-package rg   # re-resolve multiple entries
@@ -167,8 +169,8 @@ grip lock --upgrade-package jq --upgrade-package rg   # re-resolve multiple entr
 
 | Flag | Description |
 |---|---|
-| `--check` | Assert that `grip.lock` would not change; exit `1` if a re-lock would modify it |
-| `--dry-run` | Print what would be written to `grip.lock` without modifying the file |
+| `--check` | Assert that every binary in `grip.toml` is locked at a version its pin allows; exit `1` and list the stale entries if not. No network access |
+| `--dry-run` | Print what would be written to `grip.lock` without modifying the file. With `--upgrade` or `--upgrade-package`, list entries that have newer versions instead |
 | `--upgrade` | Re-resolve all entries to the latest version available from their source |
 | `--upgrade-package <name>` | Re-resolve only the named entry to the latest available version; repeatable |
 | `--tag <tag>` | Only consider entries that carry this tag |
@@ -221,11 +223,18 @@ Downloads and installs any missing tools from `grip.toml` into `.bin/` concurren
 Already-installed binaries are skipped. Download-based installs use a local cache so
 archives are not re-downloaded on repeat runs.
 
-The project is re-locked before syncing unless `--locked` or `--frozen` is provided.
+Binaries whose `grip.lock` record no longer matches `grip.toml` are re-resolved and
+reinstalled. Everything else installs the exact version in `grip.lock`. When a download's
+URL matches the one in `grip.lock`, its SHA-256 must match too: on a mismatch grip deletes the
+binary, keeps the old lock entry, and reports the entry as failed. To accept an upstream file
+that changed on purpose, run `grip lock --upgrade-package <name>`.
+
+apt and dnf entries are installed when the package is missing or installed at a version other
+than the pinned one; a same-named binary from elsewhere on `PATH` no longer counts.
 
 ```sh
 grip sync
-grip sync --locked                  # CI mode: fail if lock would change
+grip sync --locked                  # CI mode: fail if grip.lock is out of date
 grip sync --frozen                  # install exactly what is in grip.lock; never update it
 grip sync --locked --require-pins   # also fail if any entry has no version pin
 grip sync --tag dev                 # only entries tagged "dev"
@@ -236,10 +245,10 @@ grip sync --verify                  # re-verify SHA256 of already-installed bina
 
 | Flag | Description |
 |---|---|
-| `--locked` | Fail if `grip.lock` would change; enforces reproducibility in CI |
-| `--frozen` | Do not update `grip.lock`; install exactly what is already recorded in it |
+| `--locked` | Fail before installing anything if `grip.lock` is out of date with `grip.toml` (same check as `grip lock --check`); enforces reproducibility in CI. Cannot be combined with `--frozen` |
+| `--frozen` | Install the versions recorded in `grip.lock` without checking `grip.toml` against it, and never write `grip.lock`. Fails if a tool in `grip.toml` has no entry in `grip.lock` |
 | `--check` | Verify `.bin/` against `grip.lock` without installing or modifying anything; exit `1` on any mismatch |
-| `--dry-run` | Print what would be installed without writing anything to disk |
+| `--dry-run` | Print what would be installed, then stop: nothing is downloaded and neither `.bin/` nor `grip.lock` is written |
 | `--verify` | Re-check SHA256 of on-disk binaries against `grip.lock` |
 | `--tag <tag>` | Only install entries that carry this tag |
 | `--require-pins` | Fail before touching the network if any entry has no version pin (prevents silent auto-upgrades in CI) |
@@ -261,15 +270,15 @@ grip run jq '.name' package.json
 grip run rg --version
 grip run -- fd --hidden .          # use -- to avoid ambiguity with grip flags
 grip run --no-sync jq --version   # skip sync for this invocation
-grip run --locked jq --version    # run; fail if lock would change
+grip run --locked jq --version    # run; fail if grip.lock is out of date
 grip run --frozen jq --version    # run; never update grip.lock
 ```
 
 | Flag | Description |
 |---|---|
 | `--no-sync` | Skip the pre-run sync check; run with whatever is already in `.bin/` |
-| `--locked` | When syncing before run, fail if `grip.lock` would change |
-| `--frozen` | When syncing before run, do not update `grip.lock` |
+| `--locked` | When syncing before run, fail if `grip.lock` is out of date with `grip.toml` |
+| `--frozen` | When syncing before run, never write `grip.lock` |
 
 ---
 
@@ -418,18 +427,40 @@ grip suggest --check                      # exit 1 if any suggestions are found 
 ```
   Suggested additions to grip.toml
 
-  ✦  fd                grip add sharkdp/fd --source github
+  ✦  fd                    grip add sharkdp/fd  —  Fast find alternative
      ↳ found in: scripts/build.sh, .github/workflows/ci.yml
 
-  ?  ffmpeg
-     ↳ found in: src/encoder.py (2×)
+  ✦  tune2fs               grip add tune2fs --package e2fsprogs
+     ↳ found in: scripts/prepare.sh (3×)
+
+  ✦  libssl-dev            grip add libssl-dev --source apt --library
+     ↳ found in: Dockerfile (apt)
+
+  ?  debuild               not installed on this machine
+     ↳ found in: Makefile
 ```
 
-Entries marked `✦` are in grip's curated tool list with a known GitHub source. Entries
-marked `?` were detected but have no known source — add them manually.
+Each `✦` line ends in a `grip add` command you can run as is. grip picks it in this order:
+
+1. A tool in grip's curated list gets its GitHub source.
+2. A package named in a Dockerfile install line keeps that Dockerfile's package manager;
+   `lib*`, `*-dev` and font packages are added with `--library`.
+3. A command on `PATH` gets the system package that installed it, found with `rpm -qf`
+   (dnf hosts) or `dpkg -S` (apt hosts).
+
+A `?` line has no command: the tool is not installed on this machine, or it was installed
+outside the system package manager (pip, cargo, a manual copy), and grip shows where.
 
 Tools already declared in `grip.toml` are excluded. System builtins (`grep`, `sed`, `awk`,
 `curl`, etc.) are always filtered out.
+
+Scripts, Makefile recipes and CI `run:` blocks are read as shell, not line by line:
+backslash continuations and multi-line strings are joined, heredoc bodies and comments are
+skipped, every command in a `;` / `&&` / `||` / `|` chain is checked, and the command after
+`if`, `then`, `do` and friends is the one that counts. Shell keywords, `case` patterns,
+functions defined in the scanned scripts, and scripts run by relative path (`./configure`,
+`scripts/build.sh`) or named `*.sh` / `*.py` are never suggested. In Dockerfiles, comment
+lines inside a `RUN` package list are skipped, as Docker does.
 
 ---
 

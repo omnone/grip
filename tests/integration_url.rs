@@ -96,7 +96,10 @@ jq = {{ source = "url", url = "{JQ_URL}" }}
     ));
 
     assert_success(&grip(project.path(), &["sync"]), "grip sync");
-    assert_success(&grip(project.path(), &["sync", "--check"]), "grip sync --check");
+    assert_success(
+        &grip(project.path(), &["sync", "--check"]),
+        "grip sync --check",
+    );
 }
 
 /// `grip tree` shows the installed entry after sync.

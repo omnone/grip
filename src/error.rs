@@ -53,6 +53,9 @@ pub enum GripError {
          then pin them with `grip add <name>@<version>`."
     )]
     UnpinnedEntries { names: String },
+    /// `grip.lock` does not match `grip.toml` and `--locked` was set.
+    #[error("grip.lock is out of date for: {names}")]
+    LockOutdated { names: String },
     /// `--repo` was not provided for a GitHub source entry.
     #[error("--repo required for github source (or use `grip add owner/repo`)")]
     RepoRequired,
@@ -83,7 +86,8 @@ impl GripError {
             GripError::UnknownAdapter(_) => Some("Valid sources: github, url, apt, dnf."),
             GripError::TomlParse(_) => Some("Fix the syntax in grip.toml."),
             GripError::ChecksumMismatch { .. } => Some(
-                "Re-run `grip sync` to re-download, or update the expected hash in your manifest or lock file.",
+                "If the upstream file changed on purpose, update the hash in grip.toml or run \
+                 `grip lock --upgrade-package <name>`; otherwise treat the download as tampered.",
             ),
             GripError::NoMatchingAsset(_) => Some(
                 "Adjust `asset_pattern` in grip.toml or pin a release with assets that match this platform.",
@@ -112,6 +116,9 @@ impl GripError {
                 "Pin each entry by adding a version: `grip add <name>@<version>`, \
                  or remove `--require-pins` to allow floating versions.",
             ),
+            GripError::LockOutdated { .. } => {
+                Some("Run `grip lock` to update grip.lock, then commit it.")
+            }
             GripError::CommandFailed(_) => Some("Inspect the command output above; fix the package name or source configuration."),
             GripError::Io(_) => Some("Check file permissions and paths (use -v for more detail)."),
             GripError::Http(_) => Some("Check your network and proxy settings (use -v for more detail)."),
@@ -246,6 +253,21 @@ mod tests {
         }
         .hint()
         .is_some());
+    }
+
+    #[test]
+    fn lock_outdated_has_hint() {
+        assert!(GripError::LockOutdated { names: "jq".into() }
+            .hint()
+            .is_some());
+    }
+
+    #[test]
+    fn lock_outdated_message_contains_names() {
+        let err = GripError::LockOutdated {
+            names: "jq, rg".into(),
+        };
+        assert!(err.to_string().contains("jq, rg"));
     }
 
     #[test]

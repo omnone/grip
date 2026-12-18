@@ -94,7 +94,10 @@ jq = { source = "github", repo = "jqlang/jq", version = "1.7.1", asset_pattern =
     );
 
     assert_success(&grip(project.path(), &["sync"]), "grip sync");
-    assert_success(&grip(project.path(), &["sync", "--check"]), "grip sync --check");
+    assert_success(
+        &grip(project.path(), &["sync", "--check"]),
+        "grip sync --check",
+    );
 }
 
 /// `grip tree` prints the installed entry after sync.

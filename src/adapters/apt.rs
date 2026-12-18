@@ -8,7 +8,7 @@ use std::io::Write as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use crate::adapters::SourceAdapter;
+use crate::adapters::{is_installed_at, SourceAdapter};
 use crate::bin_dir::{sha256_of_installed, symlink_binary};
 use crate::checksum::sha256_file;
 use crate::config::lockfile::LockEntry;
@@ -79,9 +79,8 @@ impl SourceAdapter for AptAdapter {
 
         let cmd_name = a.binary.as_deref().unwrap_or(name);
 
-        // If already on PATH, skip installation and just symlink.
-        let which_pre = Command::new("which").arg(cmd_name).output()?;
-        if !which_pre.status.success() {
+        // Skip apt when the package is already installed at the wanted version.
+        if !is_installed_at(a.version.as_deref(), installed_version(&a.package)) {
             let priv_mode = check_privileges()?;
 
             // Issue 1: add custom apt sources before updating index.
@@ -718,11 +717,9 @@ pub fn installed_version(package: &str) -> Option<String> {
         .args(["-W", "-f=${Version}", package])
         .output()
         .ok()?;
-    if out.status.success() {
-        Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
-    } else {
-        None
-    }
+    // dpkg-query succeeds with an empty version for removed-but-not-purged packages.
+    let version = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (out.status.success() && !version.is_empty()).then_some(version)
 }
 
 #[cfg(test)]

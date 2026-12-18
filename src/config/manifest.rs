@@ -45,7 +45,7 @@ pub struct CommonMeta {
     /// If false, a failure is a warning rather than a hard error. Defaults to true.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub required: Option<bool>,
-    /// Arbitrary tags for selective installs (`grip install --tag <tag>`).
+    /// Arbitrary tags for selective installs (`grip sync --tag <tag>`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tags: Option<Vec<String>>,
 }

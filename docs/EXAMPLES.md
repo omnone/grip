@@ -103,7 +103,7 @@ grip export --format dockerfile >> Dockerfile.new
 
 ```sh
 grip init --yes                              # import from Dockerfile
-docker run ... grip sync --locked            # generate grip.lock
+docker run ... grip sync                     # install in the base image; writes grip.lock
 grip export --format dockerfile              # regenerate Dockerfile snippet
 git add grip.toml grip.lock Dockerfile
 git commit -m "migrate deps to grip"
@@ -135,10 +135,10 @@ grip add rg --source github --repo BurntSushi/ripgrep --version 14.1.0
 ### Semver range
 
 ```toml
-[binaries.kubectl]
+[binaries.fd]
 source  = "github"
-repo    = "kubernetes/kubectl"
-version = "^1.30"   # resolves to highest 1.30.x; locked in grip.lock
+repo    = "sharkdp/fd"
+version = "^10"   # resolves to the highest 10.x release; locked in grip.lock
 ```
 
 ### Custom asset name template
@@ -151,7 +151,7 @@ source        = "github"
 repo          = "protocolbuffers/protobuf"
 version       = "26.1"
 asset_pattern = "protoc-*-linux-x86_64.zip"
-binary        = "bin/protoc"
+binary        = "protoc"   # file name inside the archive, wherever it sits
 ```
 
 ### GPG verification (fingerprint pin)
@@ -355,16 +355,26 @@ source = "github"
 repo   = "jqlang/jq"
 ```
 
-### Lock mismatch in CI (`--locked` fails)
+### Lock out of date in CI (`--locked` fails)
 
 ```
-error: Checksum mismatch: expected abc123…, got def456…
-hint: Re-run `grip sync` to re-download, or update the expected hash in your manifest or lock file.
+error: grip.lock is out of date for: jq
+hint: Run `grip lock` to update grip.lock, then commit it.
 ```
 
-This usually means `grip.lock` was committed without running `grip sync` afterwards, or a
-developer ran `grip sync` without `--locked` and the lock file diverged. Fix: run `grip sync`
-locally, commit the updated `grip.lock`, and re-run CI.
+`grip.toml` was changed (a new tool, a new pin, another source or URL) without updating
+`grip.lock`. Fix: run `grip lock` locally, commit the updated `grip.lock`, and re-run CI.
+
+### Checksum mismatch on install
+
+```
+  ✗  jq: Checksum mismatch: expected abc123…, got def456…
+```
+
+The file at the URL recorded in `grip.lock` no longer has the recorded hash: the release
+asset was replaced upstream, or something tampered with the download. grip deletes the binary
+and keeps the old lock entry. If the change is expected, accept it with
+`grip lock --upgrade-package jq` and commit `grip.lock`.
 
 ### owner/repo without `--source` now works
 

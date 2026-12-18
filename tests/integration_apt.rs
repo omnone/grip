@@ -103,7 +103,10 @@ jq = { source = "apt", package = "jq" }
 
     assert_success(&grip(project.path(), &["sync"]), "grip sync");
     assert_success(&grip(project.path(), &["lock", "pin"]), "grip lock pin");
-    assert_success(&grip(project.path(), &["sync", "--check"]), "grip sync --check");
+    assert_success(
+        &grip(project.path(), &["sync", "--check"]),
+        "grip sync --check",
+    );
 }
 
 /// `grip tree` prints the installed entry after sync.
@@ -298,7 +301,10 @@ jq = { source = "apt", package = "jq" }
 
     assert_success(&grip(project.path(), &["sync"]), "grip sync");
     assert_success(&grip(project.path(), &["lock", "pin"]), "grip lock pin");
-    assert_success(&grip(project.path(), &["sync", "--check"]), "grip sync --check");
+    assert_success(
+        &grip(project.path(), &["sync", "--check"]),
+        "grip sync --check",
+    );
 }
 
 /// Multiple binaries install concurrently without conflict.

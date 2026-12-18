@@ -2,7 +2,6 @@
 
 [![MIT License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Rust stable](https://img.shields.io/badge/rust-stable-orange.svg)](https://rustup.rs/)
-[![Build](https://img.shields.io/badge/build-passing-brightgreen.svg)](https://github.com/omnone/grip/actions)
 
 **Lock your project tools like you lock your code dependencies.**
 
@@ -16,8 +15,9 @@ download URLs, `apt`, `dnf`, and more — and records every resolved artifact in
 `grip.lock` with its version, URL, and SHA-256.
 
 Declare your tools in `grip.toml`. Run `grip sync`. Every developer, CI job,
-and Docker build gets the same bytes, with no setup wiki, no "latest" drift,
-and no machine-specific guessing.
+and Docker build gets the same versions, with no setup wiki, no "latest" drift,
+and no machine-specific guessing. GitHub and URL tools are also checked byte for
+byte against the SHA-256 in `grip.lock`.
 
 ---
 
@@ -27,7 +27,7 @@ and no machine-specific guessing.
 # ── Setup ──────────────────────────────────────────────────────────────────────
 grip init                                # create grip.toml and .gitignore entry
 grip suggest                             # discover tools referenced but not declared
-grip add jq rg fd                        # add tools to grip.toml and install them
+grip add jq ripgrep shellcheck           # add apt/dnf packages and install them
 grip add BurntSushi/ripgrep              # GitHub shorthand (owner/repo)
 grip add jq@1.7.1 --repo jqlang/jq \
          --source github                 # pin a specific version
@@ -109,19 +109,16 @@ the entire workflow.
 
 ---
 
-## Why grip?
+## How grip compares
 
-Tools like asdf, mise, and Homebrew are version managers for your machine — they answer "what version do I have installed?" grip answers a different question: "what does this project require?"
+mise, asdf and aqua already pin CLI tool versions per project; if all you need is language
+runtimes and popular GitHub tools, they cover it. grip is for what they leave out:
 
-| | asdf / mise | Homebrew | **grip** |
-|---|---|---|---|
-| Scope | machine-wide | machine-wide | **per-project** |
-| Lockfile checked into repo | no | no | **yes** |
-| Works without root | yes | no | **yes** |
-| Mixed sources in one file | no | no | **yes** |
-| SHA-256 verified install | no | no | **yes** |
-
-The lockfile is the difference. Commit `grip.lock` alongside `grip.toml` and there's nothing to configure per-machine — every install gets identical bytes, not "the latest 1.x" or "whatever was on the wiki."
+- `apt` and `dnf` packages and `-dev` libraries in the same file as GitHub and URL tools
+- importing the packages an existing Dockerfile installs (`grip init`), and exporting
+  `RUN` lines back from the lock (`grip export --format dockerfile`)
+- finding the tools your scripts, Makefiles and CI already call (`grip suggest`)
+- an SBOM and an OSV vulnerability scan straight from `grip.lock`
 
 ---
 
@@ -135,12 +132,18 @@ Created .gitignore with .bin/
 
 # 2. Discover tools your project already uses but hasn't declared
 $ grip suggest
-  jq          referenced in .github/workflows/release.yml  →  grip add jq
-  shellcheck  referenced in Makefile                       →  grip add shellcheck
+
+  Suggested additions to grip.toml
+
+  ✦  jq                    grip add jqlang/jq  —  JSON processor
+                           ↳ found in: .github/workflows/release.yml
+
+  ✦  shellcheck            grip add koalaman/shellcheck  —  Shell script linter
+                           ↳ found in: Makefile
 
 # 3. Add a tool — grip downloads and installs it immediately
 $ grip add jq@1.7.1 --repo jqlang/jq --source github
-Added 'jq' to grip.toml
+Added 'jq' to [binaries] in grip.toml
 
   1 installed  (1.2s)
 
@@ -149,9 +152,9 @@ $ grip tree
 
   Installed binaries (from grip.lock)
 
-  NAME    VERSION   SOURCE   INSTALLED AT
-  ──────────────────────────────────────────────
-  jq      1.7.1     github   2025-03-14 09:41
+  NAME               VERSION        SOURCE     INSTALLED AT
+  ------------------------------------------------------------------
+  jq                 1.7.1          github     2026-03-14 09:41
 
 # 5. Commit the manifest and lockfile so everyone gets the same thing
 $ git add grip.toml grip.lock
@@ -176,10 +179,12 @@ Paste the output into your `Dockerfile`. The URL and version come straight from 
 
 ```sh
 $ grip sync --locked
-  All up to date  (1 skipped, 0.0s)
+  1 installed  (1.1s)
 ```
 
-`--locked` means the build fails if `grip.lock` would change — no silent version drift in CI.
+`--locked` stops before installing anything if `grip.lock` is out of date with `grip.toml`,
+and every GitHub or URL download must match the SHA-256 in `grip.lock`. No silent version
+drift in CI.
 
 ---
 
@@ -213,12 +218,12 @@ Verifying against curated tools and host package manager…
 ```
 
 ```sh
-# 2. Generate grip.lock from inside the same Docker base image
+# 2. Install inside the same Docker base image; this writes grip.lock
 $ docker run --rm -v "$PWD":/work -w /work debian:bookworm \
     sh -c 'apt-get update && apt-get install -y curl ca-certificates && \
            curl -fsSL https://github.com/omnone/grip/releases/latest/download/grip-x86_64-linux \
                 -o /usr/local/bin/grip && chmod +x /usr/local/bin/grip && \
-           grip sync --locked'
+           grip sync'
 
 # 3. Replace the apt-get install block in your Dockerfile
 $ grip export --format dockerfile
@@ -230,7 +235,7 @@ $ git add grip.toml grip.lock Dockerfile
 After this, every developer and CI run gets the same packages via `grip sync`.
 
 See [EXAMPLES.md](docs/EXAMPLES.md) for the full walkthrough including multi-Dockerfile projects,
-`--offline` mode, and the CI setup.
+`grip init --offline`, and the CI setup.
 
 ---
 
@@ -334,10 +339,10 @@ version = "1.7.1"
 
 # Use a semver range — grip resolves to the highest matching release
 # and pins the resolved version in grip.lock
-[binaries.kubectl]
+[binaries.fd]
 source  = "github"
-repo    = "kubernetes/kubectl"
-version = "^1.30"
+repo    = "sharkdp/fd"
+version = "^10"
 
 # Install from the system package manager (apt or dnf)
 [binaries.ripgrep]
@@ -349,7 +354,7 @@ binary  = "rg"        # the on-PATH command differs from the package name
 [binaries.protoc]
 source  = "url"
 url     = "https://github.com/protocolbuffers/protobuf/releases/download/v26.1/protoc-26.1-linux-x86_64.zip"
-binary  = "bin/protoc"
+binary  = "protoc"    # file name to pick out of the archive
 
 # Declare a system library (no binary symlink, just ensures the package is present)
 [libraries.libssl-dev]
@@ -373,9 +378,10 @@ grip lock verify                            # re-hash every .bin/ binary; catch 
 ```
 
 `grip suggest --check` fails the job if any tool referenced in scripts or CI YAML is not
-declared in `grip.toml`. `grip lock --check` asserts the lockfile is current without
-modifying it. `grip sync --locked` enforces the lockfile exactly — the job fails if
-`grip.lock` would need to change. `grip lock verify` re-hashes every binary in `.bin/`
+declared in `grip.toml`. `grip lock --check` asserts, without network access, that every
+tool in `grip.toml` is locked at a version its pin allows. `grip sync --locked` runs the
+same check before installing, and fails any download whose SHA-256 differs from
+`grip.lock`. `grip lock verify` re-hashes every binary in `.bin/`
 against the recorded SHA-256 without re-downloading, catching tampering between sync and
 execution.
 
@@ -385,8 +391,8 @@ For generating lock-accurate Dockerfile instructions, see [Quickstart](#quicksta
 
 ## Features
 
-- **Byte-for-byte reproducibility** — `grip.lock` records the exact version, download URL, and SHA-256 of every installed binary.
-- **No global pollution** — tools land in `.bin/` at the project root; nothing touches system directories.
+- **Reproducible installs** — `grip.lock` records the exact version of every tool, plus the download URL and SHA-256 for GitHub and URL tools. A re-download that hashes differently is refused.
+- **Project-local where possible** — GitHub and URL tools land in `.bin/` at the project root and nothing else is touched. `apt` and `dnf` packages are installed system-wide (with `sudo`) and linked into `.bin/`.
 - **Mixed sources** — four source types are currently supported: `github`, `url`, `apt`, and `dnf`, all declared in a single `grip.toml`.
 - **Fast installs** — a local download cache avoids re-fetching; multiple tools install concurrently.
 - **Semver ranges** — `version = "^1.30"` resolves to the highest matching release and locks the result.
@@ -411,15 +417,17 @@ CycloneDX 1.5 and SPDX 2.3 are both supported.
 
 ```sh
 $ grip audit
+  · Querying OSV for 3 installed tools…
 
-  Checking 3 binaries against OSV…
+  ✗ 1 vulnerability finding found
 
-  jq        1.7.1   ✓  no known vulnerabilities
-  kubectl   1.30.2  ✓  no known vulnerabilities
-  terraform 1.6.6   ✗  1 vulnerability
+  ✗  terraform  1.6.6
+     GHSA-xxxx-xxxx-xxxx  CVE-2024-xxxxx  <advisory summary>
 
-  1 vulnerability found — exit code 1
+  Run `grip lock --upgrade-package <name>` to upgrade a vulnerable tool.
 ```
+
+It exits `1` when anything is found; pass `--no-fail` to only report.
 
 Add `grip audit` to CI to block deploys when new CVEs are published against your declared
 tools. Run `grip lock --upgrade-package terraform` then `grip sync` to upgrade a vulnerable
@@ -429,7 +437,8 @@ tool.
 
 ## Installation
 
-grip runs on Linux and macOS. Windows is not currently supported.
+Prebuilt binaries are published for Linux on x86_64 and aarch64. On macOS, build from
+source; the `apt` and `dnf` sources are Linux-only there. Windows is not supported.
 
 ```sh
 curl -fsSL https://github.com/omnone/grip/releases/latest/download/grip-$(uname -m)-linux -o ~/.local/bin/grip && chmod +x ~/.local/bin/grip
@@ -469,6 +478,7 @@ grip --version
 grip supports layered supply chain protections:
 
 - **GPG signature verification** — add `gpg_fingerprint` to any `github` or `url` entry to verify the release asset signature before installing.
+- **Lock hash check** — a re-download of a GitHub or URL tool must match the SHA-256 in `grip.lock`, or the install fails and the binary is removed.
 - **Post-install tamper detection** — `grip lock verify` re-hashes every `.bin/` binary against `grip.lock` without re-downloading anything.
 - **Version pin enforcement** — `grip sync --require-pins` fails before touching the network if any entry floats to "latest".
 - **Health checks** — `grip sync --check` detects orphaned lock entries, missing SHA-256 hashes, and unpinned entries in addition to verifying installed binaries.

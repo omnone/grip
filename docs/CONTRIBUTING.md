@@ -35,7 +35,6 @@ cargo test
 Each adapter has its own isolated test suite that runs inside a dedicated container. They are ordered roughly from fastest to slowest:
 
 ```sh
-make test-integration-shell    # Shell adapter — no network, ~5 s
 make test-integration-apt      # APT adapter  — Debian Bookworm container
 make test-integration-dnf      # DNF adapter  — Fedora 40 container
 make test-integration-url      # URL adapter  — downloads from GitHub CDN

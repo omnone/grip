@@ -8,7 +8,7 @@ use crate::config::manifest::{find_manifest_dir, BinaryEntry, LibraryEntry, Mani
 use crate::error::GripError;
 use crate::platform::Platform;
 
-/// Outcome of `grip check` for one binary.
+/// Outcome of `grip sync --check` for one binary.
 #[derive(Debug)]
 pub enum CheckStatus {
     Ok,
@@ -29,7 +29,7 @@ pub enum CheckStatus {
     NoChecksumInLock,
 }
 
-/// Summary of a `grip check` run.
+/// Summary of a `grip sync --check` run.
 #[derive(Debug, Default)]
 pub struct CheckResult {
     /// Total entries in `grip.toml` (binaries + libraries, before platform / tag filters).
@@ -216,7 +216,7 @@ pub fn run_check(tag: Option<&str>, root: Option<PathBuf>) -> Result<CheckResult
                 }
             }
             CheckStatus::MissingLockEntry => {
-                let msg = "no entry in grip.lock (run `grip install`)".to_string();
+                let msg = "no entry in grip.lock (run `grip sync`)".to_string();
                 if required {
                     out.failed.push((name.clone(), msg));
                 } else {
@@ -274,7 +274,7 @@ pub fn run_check(tag: Option<&str>, root: Option<PathBuf>) -> Result<CheckResult
                 }
             }
             CheckStatus::MissingLockEntry => {
-                let msg = "no entry in grip.lock (run `grip install`)".to_string();
+                let msg = "no entry in grip.lock (run `grip sync`)".to_string();
                 if required {
                     out.failed.push((name.clone(), msg));
                 } else {
@@ -325,7 +325,7 @@ pub fn run_check(tag: Option<&str>, root: Option<PathBuf>) -> Result<CheckResult
     for (name, entry) in &manifest.binaries {
         if !entry.is_version_pinned() {
             out.issues.push(format!(
-                "binary '{name}' ({}) has no version pin — run `grip pin` to fix",
+                "binary '{name}' ({}) has no version pin — run `grip lock pin` to fix",
                 entry.source_label(),
             ));
         }
@@ -336,7 +336,7 @@ pub fn run_check(tag: Option<&str>, root: Option<PathBuf>) -> Result<CheckResult
     for entry in &lock.entries {
         if entry.sha256.is_none() && SHA256_SOURCES.contains(&entry.source.as_str()) {
             out.issues.push(format!(
-                "binary '{}' (source: {}) has no sha256 in grip.lock — run `grip update {}` to refresh",
+                "binary '{}' (source: {}) has no sha256 in grip.lock — run `grip lock --upgrade-package {}` to refresh",
                 entry.name, entry.source, entry.name,
             ));
         }
