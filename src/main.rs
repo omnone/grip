@@ -38,6 +38,12 @@ use sbom::SbomFormat;
 
 #[tokio::main]
 async fn main() {
+    // SAFETY: only restores the default SIGPIPE action, so `grip ... | head` exits quietly instead of panicking.
+    #[cfg(unix)]
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
+
     let cli = Cli::parse();
     let cfg = OutputCfg {
         quiet: cli.quiet,
@@ -204,7 +210,14 @@ async fn run_command(cli: Cli, cfg: OutputCfg) -> Result<(), GripError> {
             frozen,
             args,
         } => {
-            if !no_sync {
+            let project_root = match root.clone() {
+                Some(r) => r,
+                None => {
+                    let cwd = std::env::current_dir()?;
+                    find_manifest_dir(&cwd).unwrap_or(cwd)
+                }
+            };
+            if should_auto_sync(no_sync, &project_root) {
                 let ui = installer::InstallOptions {
                     quiet: true,
                     colored: color_err,
@@ -214,7 +227,7 @@ async fn run_command(cli: Cli, cfg: OutputCfg) -> Result<(), GripError> {
                 let _ =
                     installer::run_install(locked || frozen, false, None, root.clone(), ui).await;
             }
-            cmd_run(args, root)?;
+            cmd_run(args, &project_root)?;
         }
 
         Commands::Tree { all } => cmd_list(root, all, &cfg)?,
@@ -1052,14 +1065,17 @@ fn cmd_remove(
 }
 
 /// Run a command with the project's `.bin/` directory prepended to `PATH`.
-fn cmd_run(args: Vec<String>, root: Option<std::path::PathBuf>) -> Result<(), GripError> {
-    let project_root = match root {
-        Some(r) => r,
-        None => {
-            let cwd = std::env::current_dir()?;
-            find_manifest_dir(&cwd).unwrap_or(cwd)
-        }
-    };
+/// Whether `grip run` syncs first: not with `--no-sync` or `run_auto_sync = false` in grip.toml.
+fn should_auto_sync(no_sync: bool, project_root: &std::path::Path) -> bool {
+    if no_sync {
+        return false;
+    }
+    Manifest::load(&project_root.join("grip.toml"))
+        .map(|m| m.settings.run_auto_sync())
+        .unwrap_or(true)
+}
+
+fn cmd_run(args: Vec<String>, project_root: &std::path::Path) -> Result<(), GripError> {
     let bin_dir = project_root.join(".bin");
 
     let path = std::env::var("PATH").unwrap_or_default();
@@ -2595,6 +2611,23 @@ mod tests {
     use super::*;
     use output::ColorWhen;
     use tempfile::TempDir;
+
+    #[test]
+    fn should_auto_sync_follows_flag_and_setting() {
+        let dir = TempDir::new().unwrap();
+        let manifest = dir.path().join("grip.toml");
+        assert!(should_auto_sync(false, dir.path()), "no grip.toml");
+        assert!(!should_auto_sync(true, dir.path()), "--no-sync");
+
+        std::fs::write(&manifest, "[binaries]\n").unwrap();
+        assert!(should_auto_sync(false, dir.path()), "setting absent");
+
+        std::fs::write(&manifest, "[settings]\nrun_auto_sync = false\n").unwrap();
+        assert!(
+            !should_auto_sync(false, dir.path()),
+            "run_auto_sync = false"
+        );
+    }
 
     fn silent_cfg() -> OutputCfg {
         OutputCfg {

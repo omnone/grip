@@ -252,11 +252,15 @@ grip sync --verify                  # re-verify SHA256 of already-installed bina
 Runs a command with `.bin/` prepended to `PATH`. All arguments after `--` are passed
 directly to the command and never interpreted by grip.
 
+By default, `grip run` performs a sync pass before the command so missing tools are
+installed on first use. Set `run_auto_sync = false` in the `[settings]` table of
+`grip.toml` to disable this project-wide (equivalent to always passing `--no-sync`).
+
 ```sh
 grip run jq '.name' package.json
 grip run rg --version
 grip run -- fd --hidden .          # use -- to avoid ambiguity with grip flags
-grip run --no-sync jq --version   # run without checking for missing tools
+grip run --no-sync jq --version   # skip sync for this invocation
 grip run --locked jq --version    # run; fail if lock would change
 grip run --frozen jq --version    # run; never update grip.lock
 ```
@@ -456,6 +460,25 @@ grip env --shell fish | source
 ---
 
 ## grip.toml reference
+
+### `[settings]`
+
+Optional project-level configuration. All keys are optional and their defaults match the
+original behaviour, so existing manifests do not need to change.
+
+```toml
+[settings]
+# When false, `grip run` skips the pre-run sync pass (equivalent to always
+# passing --no-sync). Set this in projects that populate .bin/ via a dedicated
+# `grip sync` step in CI or a Makefile target.
+run_auto_sync = false   # default: true
+```
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `run_auto_sync` | bool | `true` | When `false`, `grip run` never auto-syncs before executing the command |
+
+---
 
 ### GitHub Releases
 

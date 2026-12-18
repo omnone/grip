@@ -2,3 +2,6 @@
 .bin/
 grip.lock
 grip.toml
+
+!/demo/grip.toml
+!/demo/grip.lock

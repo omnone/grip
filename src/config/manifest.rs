@@ -5,6 +5,18 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+#[derive(Debug, Deserialize, Serialize, Default, Clone, PartialEq)]
+pub struct Settings {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run_auto_sync: Option<bool>,
+}
+
+impl Settings {
+    pub fn run_auto_sync(&self) -> bool {
+        self.run_auto_sync.unwrap_or(true)
+    }
+}
+
 /// The top-level `grip.toml` document.
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Manifest {
@@ -14,6 +26,13 @@ pub struct Manifest {
     /// Map of logical library name → library installation entry (no executable required).
     #[serde(default)]
     pub libraries: IndexMap<String, LibraryEntry>,
+    /// Optional project-level settings (`[settings]` table).
+    #[serde(default, skip_serializing_if = "settings_is_default")]
+    pub settings: Settings,
+}
+
+fn settings_is_default(s: &Settings) -> bool {
+    s == &Settings::default()
 }
 
 /// Metadata shared across all entry types, flattened into the TOML table.
@@ -334,6 +353,7 @@ impl Manifest {
         Manifest {
             binaries: IndexMap::new(),
             libraries: IndexMap::new(),
+            settings: Settings::default(),
         }
     }
 }
@@ -716,6 +736,70 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(apt.source_label(), "apt");
+    }
+
+    // ── Settings ──────────────────────────────────────────────────────────────
+
+    #[test]
+    fn settings_run_auto_sync_default_is_true() {
+        assert!(Settings::default().run_auto_sync());
+    }
+
+    #[test]
+    fn settings_run_auto_sync_explicit_false() {
+        let s = Settings {
+            run_auto_sync: Some(false),
+        };
+        assert!(!s.run_auto_sync());
+    }
+
+    #[test]
+    fn settings_run_auto_sync_explicit_true() {
+        let s = Settings {
+            run_auto_sync: Some(true),
+        };
+        assert!(s.run_auto_sync());
+    }
+
+    #[test]
+    fn manifest_load_parses_settings_table() {
+        let tmp = TempDir::new().unwrap();
+        std::fs::write(
+            tmp.path().join("grip.toml"),
+            "[settings]\nrun_auto_sync = false\n[binaries]\n[libraries]\n",
+        )
+        .unwrap();
+        let m = Manifest::load(&tmp.path().join("grip.toml")).unwrap();
+        assert!(!m.settings.run_auto_sync());
+    }
+
+    #[test]
+    fn manifest_load_missing_settings_defaults_auto_sync_true() {
+        let tmp = TempDir::new().unwrap();
+        std::fs::write(tmp.path().join("grip.toml"), "[binaries]\n[libraries]\n").unwrap();
+        let m = Manifest::load(&tmp.path().join("grip.toml")).unwrap();
+        assert!(m.settings.run_auto_sync());
+    }
+
+    #[test]
+    fn settings_is_not_serialized_when_default() {
+        let m = Manifest::empty();
+        let toml = toml::to_string_pretty(&m).unwrap();
+        assert!(
+            !toml.contains("[settings]"),
+            "default settings should not be serialized"
+        );
+    }
+
+    #[test]
+    fn settings_is_serialized_when_non_default() {
+        let mut m = Manifest::empty();
+        m.settings.run_auto_sync = Some(false);
+        let toml = toml::to_string_pretty(&m).unwrap();
+        assert!(
+            toml.contains("run_auto_sync"),
+            "non-default settings should appear in TOML"
+        );
     }
 
     #[test]
