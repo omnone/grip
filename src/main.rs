@@ -25,7 +25,7 @@ use std::time::Duration;
 use futures::stream::{FuturesUnordered, StreamExt};
 
 use clap::Parser;
-use cli::{CacheAction, Cli, Commands, LockAction};
+use cli::{AddArgs, CacheAction, Cli, Commands, LockAction};
 use config::lockfile::{LockEntry, LockFile};
 use config::manifest::{
     find_manifest_dir, AptEntry, BinaryEntry, DnfEntry, GithubEntry, LibAptEntry, LibDnfEntry,
@@ -89,46 +89,12 @@ async fn run_command(cli: Cli, cfg: OutputCfg) -> Result<(), GripError> {
             cmd_init(from, yes, bare, offline, &cfg).await?;
         }
 
-        Commands::Add {
-            names,
-            source,
-            version,
-            repo,
-            url,
-            package,
-            binary,
-            library,
-            no_sync,
-            frozen,
-            gpg_fingerprint,
-            sig_asset_pattern,
-            checksums_asset_pattern,
-            sig_url,
-            signed_checksums_url,
-            checksums_sig_url,
-        } => {
+        Commands::Add(add) => {
             let root_for_sync = root.clone();
-            for name in names {
-                cmd_add(
-                    name,
-                    source.clone(),
-                    version.clone(),
-                    repo.clone(),
-                    url.clone(),
-                    package.clone(),
-                    binary.clone(),
-                    library,
-                    gpg_fingerprint.clone(),
-                    sig_asset_pattern.clone(),
-                    checksums_asset_pattern.clone(),
-                    sig_url.clone(),
-                    signed_checksums_url.clone(),
-                    checksums_sig_url.clone(),
-                    root.clone(),
-                    &cfg,
-                )?;
+            for name in &add.names {
+                cmd_add(name.clone(), &add, root.clone(), &cfg)?;
             }
-            if !frozen && !no_sync {
+            if !add.frozen && !add.no_sync {
                 let ui = installer::InstallOptions {
                     quiet: cfg.quiet,
                     colored: color_err,
@@ -846,22 +812,26 @@ fn parse_name_at_version(raw: String) -> (String, Option<String>) {
 /// Add a new binary or library entry to `grip.toml`.
 fn cmd_add(
     name: String,
-    source: Option<String>,
-    version: Option<String>,
-    repo: Option<String>,
-    url: Option<String>,
-    package: Option<String>,
-    binary: Option<String>,
-    library: bool,
-    gpg_fingerprint: Option<String>,
-    sig_asset_pattern: Option<String>,
-    checksums_asset_pattern: Option<String>,
-    sig_url: Option<String>,
-    signed_checksums_url: Option<String>,
-    checksums_sig_url: Option<String>,
+    args: &AddArgs,
     root: Option<std::path::PathBuf>,
     cfg: &OutputCfg,
 ) -> Result<(), GripError> {
+    let AddArgs {
+        source,
+        version,
+        repo,
+        url,
+        package,
+        binary,
+        library,
+        gpg_fingerprint,
+        sig_asset_pattern,
+        checksums_asset_pattern,
+        sig_url,
+        signed_checksums_url,
+        checksums_sig_url,
+        ..
+    } = args.clone();
     let (stem, ver_from_at) = parse_name_at_version(name);
     let version = version.or(ver_from_at);
     let mut source = source;
@@ -1173,8 +1143,8 @@ fn cmd_list(root: Option<std::path::PathBuf>, all: bool, cfg: &OutputCfg) -> Res
                 println!("  {header}");
                 println!();
                 println!(
-                    "  {:<18} {:<14} {:<10} {:<16} {}",
-                    "NAME", "VERSION", "SOURCE", "INSTALLED AT", "STATUS"
+                    "  {:<18} {:<14} {:<10} {:<16} STATUS",
+                    "NAME", "VERSION", "SOURCE", "INSTALLED AT"
                 );
                 println!("  {}", "-".repeat(80));
             }
@@ -1214,8 +1184,8 @@ fn cmd_list(root: Option<std::path::PathBuf>, all: bool, cfg: &OutputCfg) -> Res
                 println!("  {header}");
                 println!();
                 println!(
-                    "  {:<18} {:<14} {:<10} {:<16} {}",
-                    "NAME", "VERSION", "SOURCE", "INSTALLED AT", "STATUS"
+                    "  {:<18} {:<14} {:<10} {:<16} STATUS",
+                    "NAME", "VERSION", "SOURCE", "INSTALLED AT"
                 );
                 println!("  {}", "-".repeat(80));
             }
@@ -1270,8 +1240,8 @@ fn cmd_list(root: Option<std::path::PathBuf>, all: bool, cfg: &OutputCfg) -> Res
             println!("  {header}");
             println!();
             println!(
-                "  {:<18} {:<14} {:<10} {}",
-                "NAME", "VERSION", "SOURCE", "INSTALLED AT"
+                "  {:<18} {:<14} {:<10} INSTALLED AT",
+                "NAME", "VERSION", "SOURCE"
             );
             println!("  {}", "-".repeat(66));
         }
@@ -1292,8 +1262,8 @@ fn cmd_list(root: Option<std::path::PathBuf>, all: bool, cfg: &OutputCfg) -> Res
             println!("  {header}");
             println!();
             println!(
-                "  {:<18} {:<14} {:<10} {}",
-                "NAME", "VERSION", "SOURCE", "INSTALLED AT"
+                "  {:<18} {:<14} {:<10} INSTALLED AT",
+                "NAME", "VERSION", "SOURCE"
             );
             println!("  {}", "-".repeat(66));
         }
@@ -2241,10 +2211,10 @@ async fn cmd_update_all(project_root: &std::path::Path, cfg: &OutputCfg) -> Resu
         };
         let result = match lib_entry {
             LibraryEntry::Apt(a) => {
-                crate::adapters::apt::install_apt_library(name, a, &*client, pb, color_err).await
+                crate::adapters::apt::install_apt_library(name, a, &client, pb, color_err).await
             }
             LibraryEntry::Dnf(d) => {
-                crate::adapters::dnf::install_dnf_library(name, d, &*client, pb, color_err).await
+                crate::adapters::dnf::install_dnf_library(name, d, &client, pb, color_err).await
             }
         };
         match result {
@@ -2766,19 +2736,7 @@ extra_binaries = ["chromium-browser", "chromedriver"]
 
         cmd_add(
             "BurntSushi/ripgrep".into(),
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            false,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
+            &AddArgs::default(),
             Some(tmp.path().to_path_buf()),
             &silent_cfg(),
         )
@@ -2803,19 +2761,10 @@ extra_binaries = ["chromium-browser", "chromedriver"]
         std::fs::write(tmp.path().join("grip.toml"), "[binaries]\n[libraries]\n").unwrap();
         let err = cmd_add(
             "BurntSushi/ripgrep".into(),
-            Some("apt".into()),
-            None,
-            None,
-            None,
-            None,
-            None,
-            false,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
+            &AddArgs {
+                source: Some("apt".into()),
+                ..Default::default()
+            },
             Some(tmp.path().to_path_buf()),
             &silent_cfg(),
         )

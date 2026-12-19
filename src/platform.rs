@@ -11,7 +11,7 @@ pub struct Platform {
 #[derive(Debug, Clone, PartialEq)]
 pub enum OS {
     Linux,
-    MacOS,
+    Macos,
     Windows,
     Other(String),
 }
@@ -29,7 +29,7 @@ impl Platform {
     pub fn current() -> Self {
         let os = match std::env::consts::OS {
             "linux" => OS::Linux,
-            "macos" => OS::MacOS,
+            "macos" => OS::Macos,
             "windows" => OS::Windows,
             other => OS::Other(other.to_string()),
         };
@@ -51,7 +51,7 @@ impl Platform {
     pub fn os_str(&self) -> &str {
         match &self.os {
             OS::Linux => "linux",
-            OS::MacOS => "darwin",
+            OS::Macos => "darwin",
             OS::Windows => "windows",
             OS::Other(s) => s.as_str(),
         }
@@ -85,7 +85,7 @@ mod tests {
 
     #[test]
     fn os_str_macos() {
-        assert_eq!(make(OS::MacOS, Arch::X86_64).os_str(), "darwin");
+        assert_eq!(make(OS::Macos, Arch::X86_64).os_str(), "darwin");
     }
 
     #[test]
@@ -130,7 +130,7 @@ mod tests {
 
     #[test]
     fn is_linux_false_for_other() {
-        assert!(!make(OS::MacOS, Arch::X86_64).is_linux());
+        assert!(!make(OS::Macos, Arch::X86_64).is_linux());
         assert!(!make(OS::Windows, Arch::X86_64).is_linux());
     }
 

@@ -7,8 +7,8 @@ use crate::config::lockfile::LockEntry;
 /// - `github` → `pkg:github/{owner}/{repo}@{version}` (repo parsed from the download URL)
 /// - `apt`    → `pkg:deb/debian/{name}@{version}`
 /// - `dnf`    → `pkg:generic/{name}@{upstream-version}`
-///             OSV does not index Fedora RPMs; `pkg:generic` with the upstream
-///             version (dist-tag stripped) gives the best coverage.
+///   OSV does not index Fedora RPMs; `pkg:generic` with the upstream
+///   version (dist-tag stripped) gives the best coverage.
 /// - `url` / unknown → `pkg:generic/{name}@{version}`
 ///
 /// Leading `v` is stripped from the version per the purl spec.

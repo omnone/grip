@@ -170,8 +170,10 @@ pub fn run_check(tag: Option<&str>, root: Option<PathBuf>) -> Result<CheckResult
     let lock = LockFile::load(&lock_path)?;
     let platform = Platform::current();
 
-    let mut out = CheckResult::default();
-    out.declared = manifest.binaries.len() + manifest.libraries.len();
+    let mut out = CheckResult {
+        declared: manifest.binaries.len() + manifest.libraries.len(),
+        ..Default::default()
+    };
 
     for (name, entry) in &manifest.binaries {
         let meta = entry.meta();

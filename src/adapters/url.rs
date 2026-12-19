@@ -130,7 +130,7 @@ impl SourceAdapter for UrlAdapter {
 
         // Extract if archive
         pb.set_message(format!("{name}  extracting..."));
-        let asset_name = u.url.split('/').last().unwrap_or("download");
+        let asset_name = u.url.split('/').next_back().unwrap_or("download");
         let lower = asset_name.to_lowercase();
         let binary_name = u.binary.as_deref().unwrap_or(name);
 

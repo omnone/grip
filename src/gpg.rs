@@ -97,7 +97,7 @@ pub(crate) fn parse_checksums_for_file(content: &str, filename: &str) -> Option<
         let ws = line.find(|c: char| c.is_ascii_whitespace())?;
         let hash = line[..ws].trim();
         // Strip leading spaces and the optional asterisk (binary mode marker).
-        let filepath = line[ws..].trim_start_matches(|c: char| c == ' ' || c == '*');
+        let filepath = line[ws..].trim_start_matches([' ', '*']);
         let basename = filepath.rsplit('/').next().unwrap_or(filepath);
         if basename == filename {
             return Some(hash.to_lowercase());

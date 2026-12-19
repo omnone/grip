@@ -1,6 +1,6 @@
 //! CLI argument definitions parsed by clap.
 
-use clap::{ColorChoice, Parser, Subcommand};
+use clap::{Args, ColorChoice, Parser, Subcommand};
 
 use crate::output::ColorWhen;
 
@@ -65,6 +65,59 @@ pub struct Cli {
     pub command: Commands,
 }
 
+#[derive(Args, Clone, Default)]
+pub struct AddArgs {
+    /// Binary name(s), `owner/repo` for GitHub, or `name@version` to pin
+    #[arg(required = true)]
+    pub names: Vec<String>,
+    #[arg(long, help = "github | url | apt | dnf (default: OS-specific)")]
+    pub source: Option<String>,
+    #[arg(long)]
+    pub version: Option<String>,
+    #[arg(
+        long,
+        help = "GitHub `owner/repo` (optional if NAME is already owner/repo)"
+    )]
+    pub repo: Option<String>,
+    #[arg(long, help = "Direct download URL (required for --source url)")]
+    pub url: Option<String>,
+    #[arg(long, help = "Package name for apt/dnf (defaults to binary name)")]
+    pub package: Option<String>,
+    #[arg(
+        long,
+        help = "On-PATH command for apt/dnf when it differs from NAME (e.g. ripgrep → rg)"
+    )]
+    pub binary: Option<String>,
+    #[arg(long, help = "Add to [libraries] instead of [binaries] (apt/dnf only)")]
+    pub library: bool,
+    /// Write to grip.toml and grip.lock but skip installing into .bin/
+    #[arg(long)]
+    pub no_sync: bool,
+    /// Write to grip.toml only; do not update grip.lock or install
+    #[arg(long)]
+    pub frozen: bool,
+    /// GPG key fingerprint (or long key ID) to verify GitHub/URL release signatures
+    #[arg(long, value_name = "FINGERPRINT")]
+    pub gpg_fingerprint: Option<String>,
+    /// Glob pattern to find the detached signature asset in a GitHub release (e.g. "*.asc");
+    /// auto-detected if omitted (GitHub source only)
+    #[arg(long, value_name = "PATTERN")]
+    pub sig_asset_pattern: Option<String>,
+    /// Glob pattern to find the signed checksums file in a GitHub release
+    /// (e.g. "*SHA256SUMS*"); activates signed-checksums verification (GitHub source only)
+    #[arg(long, value_name = "PATTERN")]
+    pub checksums_asset_pattern: Option<String>,
+    /// URL of the detached GPG signature file (URL source only)
+    #[arg(long, value_name = "URL")]
+    pub sig_url: Option<String>,
+    /// URL of a signed checksums file (URL source only); activates signed-checksums verification
+    #[arg(long, value_name = "URL")]
+    pub signed_checksums_url: Option<String>,
+    /// URL of the GPG signature for the checksums file (URL source only)
+    #[arg(long, value_name = "URL")]
+    pub checksums_sig_url: Option<String>,
+}
+
 #[derive(Subcommand)]
 pub enum Commands {
     /// Create grip.toml (and .gitignore entry for .bin/) in the current directory or PATH
@@ -95,57 +148,7 @@ pub enum Commands {
     /// For GitHub, pass `owner/repo` as NAME (binary name becomes the last segment),
     /// or `name@version` to pin a specific version. Multiple names install in one shot.
     /// Use `--library` to add to [libraries] instead of [binaries].
-    Add {
-        /// Binary name(s), `owner/repo` for GitHub, or `name@version` to pin
-        #[arg(required = true)]
-        names: Vec<String>,
-        #[arg(long, help = "github | url | apt | dnf (default: OS-specific)")]
-        source: Option<String>,
-        #[arg(long)]
-        version: Option<String>,
-        #[arg(
-            long,
-            help = "GitHub `owner/repo` (optional if NAME is already owner/repo)"
-        )]
-        repo: Option<String>,
-        #[arg(long, help = "Direct download URL (required for --source url)")]
-        url: Option<String>,
-        #[arg(long, help = "Package name for apt/dnf (defaults to binary name)")]
-        package: Option<String>,
-        #[arg(
-            long,
-            help = "On-PATH command for apt/dnf when it differs from NAME (e.g. ripgrep → rg)"
-        )]
-        binary: Option<String>,
-        #[arg(long, help = "Add to [libraries] instead of [binaries] (apt/dnf only)")]
-        library: bool,
-        /// Write to grip.toml and grip.lock but skip installing into .bin/
-        #[arg(long)]
-        no_sync: bool,
-        /// Write to grip.toml only; do not update grip.lock or install
-        #[arg(long)]
-        frozen: bool,
-        /// GPG key fingerprint (or long key ID) to verify GitHub/URL release signatures
-        #[arg(long, value_name = "FINGERPRINT")]
-        gpg_fingerprint: Option<String>,
-        /// Glob pattern to find the detached signature asset in a GitHub release (e.g. "*.asc");
-        /// auto-detected if omitted (GitHub source only)
-        #[arg(long, value_name = "PATTERN")]
-        sig_asset_pattern: Option<String>,
-        /// Glob pattern to find the signed checksums file in a GitHub release
-        /// (e.g. "*SHA256SUMS*"); activates signed-checksums verification (GitHub source only)
-        #[arg(long, value_name = "PATTERN")]
-        checksums_asset_pattern: Option<String>,
-        /// URL of the detached GPG signature file (URL source only)
-        #[arg(long, value_name = "URL")]
-        sig_url: Option<String>,
-        /// URL of a signed checksums file (URL source only); activates signed-checksums verification
-        #[arg(long, value_name = "URL")]
-        signed_checksums_url: Option<String>,
-        /// URL of the GPG signature for the checksums file (URL source only)
-        #[arg(long, value_name = "URL")]
-        checksums_sig_url: Option<String>,
-    },
+    Add(Box<AddArgs>),
     /// Remove one or more binary or library entries from grip.toml, grip.lock, and .bin/
     Remove {
         /// Name(s) of the entries to remove (must match keys in grip.toml)

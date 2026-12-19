@@ -297,7 +297,6 @@ installed_at = "2024-03-21T16:20:00Z"
 | `sha2` + `hex` | SHA-256 hashing |
 | `thiserror` / `anyhow` | Error handling |
 | `indicatif` | Progress bars and spinners |
-| `dialoguer` | User prompts |
 | `chrono` | Timestamps in lock file |
 | `glob` | Asset pattern matching |
 | `async-trait` | Async methods in traits |

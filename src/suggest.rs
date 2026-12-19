@@ -553,13 +553,13 @@ fn probe_host_pkg_mgr(name: &str, manager: &PkgManager) -> Option<PkgMeta> {
             let section = stdout
                 .lines()
                 .find(|l| l.starts_with("Group") && l.contains(':'))
-                .and_then(|l| l.splitn(2, ':').nth(1))
+                .and_then(|l| l.split_once(':').map(|(_, value)| value))
                 .map(|s| s.trim().to_lowercase())
                 .unwrap_or_else(|| "utils".to_string());
             let description = stdout
                 .lines()
                 .find(|l| l.starts_with("Summary") && l.contains(':'))
-                .and_then(|l| l.splitn(2, ':').nth(1))
+                .and_then(|l| l.split_once(':').map(|(_, value)| value))
                 .map(|s| s.trim().to_lowercase())
                 .unwrap_or_default();
             Some(PkgMeta {
@@ -846,9 +846,9 @@ fn scan_shell_history() -> HashMap<String, usize> {
         if !path.exists() {
             continue;
         }
-        if let Ok(file) = fs::File::open(path) {
-            for line in BufReader::new(file).lines().flatten() {
-                if let Some(name) = extract_command_name(&line) {
+        if let Ok(bytes) = fs::read(path) {
+            for line in String::from_utf8_lossy(&bytes).lines() {
+                if let Some(name) = extract_command_name(line) {
                     *counts.entry(name).or_default() += 1;
                 }
             }
@@ -1279,7 +1279,7 @@ fn parse_pkg_list(args: &str) -> Vec<String> {
     args.split_whitespace()
         .filter(|t| !t.starts_with('-')) // drop flags like -y, --no-install-recommends
         .filter_map(|t| {
-            let name = t.splitn(2, '=').next().unwrap_or(t);
+            let name = t.split('=').next().unwrap_or(t);
             if is_valid_tool_name(name) {
                 Some(name.to_string())
             } else {
@@ -1531,7 +1531,7 @@ fn extract_command_name(line: &str) -> Option<String> {
         return None;
     }
     let line = if line.starts_with(": ") && line.contains(';') {
-        line.splitn(2, ';').nth(1)?.trim()
+        line.split_once(';')?.1.trim()
     } else {
         line
     };

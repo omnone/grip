@@ -539,7 +539,7 @@ pub(crate) fn parse_dnf_info_output(output: &str) -> Option<String> {
     for line in output.lines() {
         if let Some(rest) = line.strip_prefix("Version") {
             if let Some(v) = rest
-                .trim_start_matches(|c: char| c == ' ' || c == ':')
+                .trim_start_matches([' ', ':'])
                 .split_whitespace()
                 .next()
             {
@@ -547,7 +547,7 @@ pub(crate) fn parse_dnf_info_output(output: &str) -> Option<String> {
             }
         } else if let Some(rest) = line.strip_prefix("Release") {
             if let Some(r) = rest
-                .trim_start_matches(|c: char| c == ' ' || c == ':')
+                .trim_start_matches([' ', ':'])
                 .split_whitespace()
                 .next()
             {

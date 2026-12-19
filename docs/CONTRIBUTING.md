@@ -103,6 +103,7 @@ tests/
 
 - **One logical change per PR** — easier to review and revert.
 - **Integration tests must pass** — run at least the relevant suite before opening a PR.
+- **Lint and lockfile clean** — the release workflow fails on `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings` or a stale `Cargo.lock`, so run them before pushing.
 - **Keep `main.rs` thin** — dispatch only; implementation logic belongs in modules.
 - **Preserve TOML key order** — always use `IndexMap`, never `HashMap`, for manifest/lock structures.
 - **No panics in the hot path** — propagate errors via `GripError`; reserve `expect`/`unwrap` for truly impossible states.
