@@ -7,7 +7,7 @@
 ## Directory Structure
 
 ```
-binaries-manager/
+grip/
 ├── src/
 │   ├── main.rs                    # Entry point and all command implementations
 │   ├── cli.rs                     # Clap CLI definitions
